@@ -208,7 +208,7 @@ function canonicalDoubao(raw) {
 }
 // Never read body text, messages, history, or the clipboard.
 // A single visible focused editable in the main lower composer is required.
-function extractDoubaoDraft() {
+function extractDoubaoDraft(geometryOnly=false) {
   const base={url:location.href};
   const selector='textarea,[contenteditable="true"],[contenteditable="plaintext-only"]';
   function visible(e) {
@@ -228,6 +228,15 @@ function extractDoubaoDraft() {
   if(!nodes.length)return {...base,status:'waiting_editor'};
   if(nodes.length!==1)return {...base,status:'ambiguous_editor'};
   const e=nodes[0];
+  if(geometryOnly){
+    const value=e.tagName==='TEXTAREA'?e.value:e.innerText;
+    if(typeof value!=='string'||value.trim()||e.querySelector('img,video,audio'))return {...base,status:'draft'};
+    const r=e.getBoundingClientRect(),css=getComputedStyle(e);
+    const x=r.left+(parseFloat(css.paddingLeft)||0),y=r.top+(parseFloat(css.paddingTop)||0);
+    const hit=document.elementFromPoint(x+90,y+12);
+    if((visualViewport&&visualViewport.scale!==1)||!hit||!(e===hit||e.contains(hit)))return {...base,status:'covered'};
+    return {...base,status:'ok',geometry:[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom]};
+  }
   if(!document.hasFocus() || !(document.activeElement===e||e.contains(document.activeElement)))
     return {...base,status:'not_focused'};
   if(e.querySelector('img,video,audio,input[type=file]'))return {...base,status:'editor_attachment'};
@@ -395,7 +404,7 @@ async function poll() {
   try {
     await expireAmazon();
     const client=await clientId();
-    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
+    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,editor_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     // Once a job connects, poll it immediately and then at short intervals,
     // not just on the next alarm or a background content-script heartbeat.
     const deadline=Date.now()+95000;
@@ -404,7 +413,7 @@ async function poll() {
         const result=await selectEdgeDialog(job);
         await post('/result',{client_id:client,job_id:job.job_id,...result});
         return;
-      }else if(job.kind==='edge_window'){
+      }else if(job.kind==='edge_window'||job.kind==='edge_editor'){
         const read=async()=>{
           const w=await chrome.windows.getLastFocused();
           if(!w.focused || w.type!=='normal')return null;
@@ -413,7 +422,21 @@ async function poll() {
           const url=canonicalDoubao(tabs[0].url);
           return url&&!url.endsWith('/chat/')?{id:tabs[0].id,win:w.id,url}:null;
         };
-        const a=await read(),b=await read();
+        const a=await read();
+        if(job.kind==='edge_editor'){
+          let status='changed',geometry=null;
+          if(a&&a.url===job.url){
+            const frames=await chrome.scripting.executeScript({target:{tabId:a.id,frameIds:[0]},func:extractDoubaoDraft,args:[true]});
+            const data=frames.length===1&&frames[0].frameId===0&&frames[0].result;
+            const b=await read();
+            if(data&&b&&a.id===b.id&&a.win===b.win&&a.url===b.url&&canonicalDoubao(data.url)===a.url){
+              status=data.status;geometry=data.geometry;
+            }
+          }
+          await post('/result',{client_id:client,job_id:job.job_id,status,geometry,url:a?.url,tab_id:a?.id});
+          return;
+        }
+        const b=await read();
         const ok=a&&b&&a.id===b.id&&a.win===b.win&&a.url===b.url;
         await post('/result',{client_id:client,job_id:job.job_id,status:ok?'ok':'unverified',url:ok?a.url:null,tab_id:ok?a.id:null});
         return;
@@ -423,7 +446,7 @@ async function poll() {
         return;
       }
       await new Promise(resolve=>setTimeout(resolve,1500));
-      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
+      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,editor_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     }
   } catch { /* No running workbench: stay idle, no page actions. */ }
   finally {busy=false;if(Date.now()>=nextPoll)nextPoll=0;}

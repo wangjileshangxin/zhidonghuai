@@ -253,6 +253,7 @@ def check(root=ROOT, progress=None):
         except Exception as e:out.update(status='fixed_image_dialog_unverified',error=str(e)[:400])
         if 'a' in locals() and isinstance(getattr(a,'fixed_idle_diagnostics',None),list):
             out['fixed_idle_diagnostics']=a.fixed_idle_diagnostics
+            out['editor_check']=getattr(a,'last_preflight_diagnostic',None)
         return out
     def open_page(url):
         if ads_target is not None: return open_in_running_window(url,browser_cfg,expected=ads_target)

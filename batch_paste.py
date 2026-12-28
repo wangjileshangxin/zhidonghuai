@@ -32,6 +32,20 @@ def point_for(v,origin,size):
     require(0<=x<x+w<=W and H*.55<=y<y+h<=H and 0<=tx<tx+tw<=W and y+h<=ty<ty+th<=H,'输入框位置不安全')
     return (origin[0]+x+w//2,origin[1]+y+h//2)
 
+def edge_geometry(values,s):
+    import math
+    require(isinstance(values,list) and len(values)==7 and all(type(n) in (int,float) and math.isfinite(n) for n in values),'网页坐标无效')
+    w,h,k,x,y,r,b=values
+    W,H=s['width'],s['height']
+    require(.6<=k<=2.1 and abs(W-w*k)<=10 and -2<=H-h*k<=300*k and
+            0<=x<x+328<=r<=w and h*.55<=y<y+12<b<=h and y+65<=h,'Edge 页面布局不匹配，请最大化、关闭侧栏并按 Ctrl+0')
+    # Project the editor's first line into the existing attachment scan regions.
+    px,py=round(x*k),round(H-(h-y)*k)
+    ox,oy=s['screen_origin']
+    return (ox+round((x+90)*k),oy+round(H-(h-y-12)*k)),dict(
+        placeholder_rect=[px,py,round(180*k),round(24*k)],
+        toolbar_rect=[px,py+round(42*k),round(328*k),round(23*k)])
+
 def matching_paths(actual,expected):
     # Windows path comparison, order retained.
     import ntpath
@@ -93,15 +107,33 @@ class WindowsAdapter:
         deadline=time.monotonic()+timeout; i=0
         while time.monotonic()<deadline:
             self.identity_guard()
+            diag=self.last_preflight_diagnostic={'attempt':i+1,'stage':'address_or_hung'}
             if not is_hung(self.h) and self.empty_address():
                 with tempfile.TemporaryDirectory() as td:
                     page={**self.target,'address_verified':True}
                     s=local_screenshot(page,Path(td))
+                    diag.update(stage='capture',capture=s.get('status'))
                     if s.get('status')=='saved_local_only':
                         v=visual_check(Path(td)/s['filename'],[],s['screen_origin'],templates=self.root/'sunbrowser_templates')
                         try:pt=point_for(v,s['screen_origin'],(s['width'],s['height']))
                         except StageError:pt=None
+                        diag.update(stage='visual',locator='template',visual_status=v.get('status'),placeholder_score=v.get('placeholder_score'),toolbar_score=v.get('toolbar_score'))
+                        if pt is None and getattr(self,'cfg',{}).get('browser')=='edge' and getattr(self,'fixed_chat_id',None):
+                            from task04_ads import _edge_extension
+                            diag.update(stage='editor',locator='edge_dom')
+                            try:
+                                values=_edge_extension(self.root,self.h,editor_cid=self.fixed_chat_id)
+                                self.guard()
+                                fresh=local_screenshot(page,Path(td))
+                                require(fresh.get('status')=='saved_local_only' and all(s[key]==fresh[key] for key in ('width','height','screen_origin')),'浏览器位置发生变化')
+                                s=fresh
+                                pt,v=edge_geometry(values,s)
+                            except Exception as exc:
+                                diag['reason']=str(exc)[:180]
+                                if i>=2 or '草稿' in str(exc):raise StageError('Edge 输入框检查失败，'+diag['reason']) from exc
+                                pt=None
                         if pt is not None:
+                            diag['stage']='hit_test'
                             self.guard();self.hit(pt)
                             # Same captured frame as the verified composer geometry.
                             # Keep local memory only for the attachment gate; never log image content.
@@ -109,7 +141,8 @@ class WindowsAdapter:
                             import numpy as np
                             self.last_composer_frame=np.array(Image.open(Path(td)/s['filename']).convert('RGB'))
                             self.last_composer_geometry={'placeholder_rect':v['placeholder_rect'],'toolbar_rect':v['toolbar_rect'],'screen_origin':s['screen_origin']}
-                            return pt,{'placeholder_score':v['placeholder_score'],'toolbar_score':v['toolbar_score']}
+                            diag['stage']='located'
+                            return pt,dict(diag)
             time.sleep(min(delay_for(i),max(0,deadline-time.monotonic())));i+=1
         raise StageError('无法验证豆包固定对话及输入框；请打开原固定对话并确认已生成结束、输入框无草稿' if getattr(self,'fixed_chat_id',None) else '无法验证豆包空白新对话和输入框；请先手动新建对话，不要停留在旧聊天')
     def hit(self,pt):

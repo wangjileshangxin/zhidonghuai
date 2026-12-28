@@ -171,7 +171,7 @@ def _edge_dialog_id(hwnd):
             value=unique_address(values)
     return chat_id(value)
 
-def _edge_extension(root,hwnd,role=None,*,return_tab=False):
+def _edge_extension(root,hwnd,role=None,*,return_tab=False,editor_cid=None):
     import json,secrets,win32gui as g
     from http.server import HTTPServer
     from amazon_dom_bridge import handler,PORT,ID_RE
@@ -194,12 +194,22 @@ def _edge_extension(root,hwnd,role=None,*,return_tab=False):
                 if b.get('window_protocol')!=1 or (role and b.get('tabs_protocol')!=1):
                     self.problem='Edge 扩展未更新，请重新加载扩展并刷新两个对话'
                     return 200,{}
+                if editor_cid:
+                    if b.get('editor_protocol')!=1:
+                        self.problem='请在 edge://extensions 重新加载扩展，并刷新两个豆包标签'
+                        self.failed=True
+                        return 200,{}
+                    return 200,dict(job_id=job,kind='edge_editor',url='https://doubao.com/chat/'+editor_cid)
                 if role:return 200,dict(job_id=job,kind='edge_tabs',dialogs=ids,role=role)
                 return 200,dict(job_id=job,kind='edge_window')
             if path!='/result' or b.get('job_id')!=job:return 409,{}
             self.tab_id=b.get('tab_id')
             self.result=chat_id(b.get('url')) if b.get('status')=='ok' else None
             self.problem='扩展未读到当前窗口的正式豆包对话，请检查选中的标签和网址'
+            if editor_cid:
+                self.result=b.get('geometry') if self.result==editor_cid and type(self.tab_id) is int else None
+                self.failed=not self.result
+                self.problem={'draft':'输入框存在草稿，已保留','waiting_editor':'网页未找到可编辑输入框','ambiguous_editor':'检测到多个输入框','covered':'输入框被遮挡或页面缩放异常','changed':'前台标签或网址发生变化'}.get(b.get('status'),'扩展无法读取输入框，请检查网页权限并刷新')
             if role:
                 if self.result!=ids[role] or b.get('pair_verified') is not True:
                     self.result=None
@@ -253,7 +263,11 @@ def check_edge_tabs(root):
     browser=Browser(root,'豆包')
     for role in ('copy','image'):
         select_existing(browser,role,ids[role])
-    return '已核实同一 Edge 窗口的文案、修图两个标签，已切回修图。未发送或提交。'
+    from auto_draft import AutoAdapter
+    a=AutoAdapter(root,expected=browser.target)
+    a.fixed_chat_id=ids['image']
+    a.require_fixed_idle()
+    return '已核实同一 Edge 窗口的文案、修图两个标签及修图空闲输入框。未发送或提交。'
 
 if __name__=='__main__':
     from pathlib import Path

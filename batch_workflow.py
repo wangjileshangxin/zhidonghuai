@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.12'
+VERSION='V1.12.13'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -651,7 +651,7 @@ class NativeOps:
             if len(cat)==1:e.ensure_visible(cat[0]['aid'],cat[0]['type'])
             progress(phase='image_archive')
             r=run(root=self.root,mode='fresh',emit=lambda s:progress(detail=str(s.get('phase',''))+' / '+str(s.get('status',''))))
-            require(r.get('status')=='local_workflow_complete' and r.get('product_id')==pid,'图片本地准备未完成或商品编号不符：'+str(r.get('error','')))
+            require(r.get('status')=='local_workflow_complete' and r.get('product_id')==pid,'图片流程核对未通过：'+str(r.get('error','')))
         c=load_job(self.root);jid=c['job'].name;n=c['count'];uid=uuid.uuid4().hex
         require(c['product_id']==pid and c['platform']=='豆包' and c.get('fixed_chat_id') and 1<=n<=20,'本批图片数量超出1–20、固定图片对话未绑定或商品不符。')
         if resume:
