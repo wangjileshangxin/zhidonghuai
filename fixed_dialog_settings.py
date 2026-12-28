@@ -9,7 +9,7 @@ def main():
     w=tk.Tk();w.title('固定豆包对话设置');w.geometry('740x320');w.minsize(600,300)
     f=ttk.Frame(w,padding=20);f.pack(fill='both',expand=True)
     ttk.Label(f,text='两个固定豆包对话',font=('Microsoft YaHei UI',16,'bold')).pack(anchor='w')
-    ttk.Label(f,text='先在 Edge 或 SunBrowser 打开两个已生成过内容的不同豆包对话；复制各自地址栏网址。\n程序优先复用这两个标签；未打开时恢复原网址。每个商品均在原对话继续发送，不创建新对话。',wraplength=690).pack(anchor='w',pady=8)
+    ttk.Label(f,text='Edge 使用两个窗口，分别显示固定修图和文案对话。SunBrowser 使用同一窗口的两个标签；复制各自地址栏网址。\nEdge 请保持两个对话分别选中，不会自动新开标签。每个商品均在原对话继续发送，不创建新对话。',wraplength=690).pack(anchor='w',pady=8)
     try:d=load(ROOT) or {}
     except Exception:d={}
     enabled=tk.BooleanVar(value=True)

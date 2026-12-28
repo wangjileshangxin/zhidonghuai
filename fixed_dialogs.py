@@ -62,6 +62,8 @@ def select_existing(browser,role,cid,*,restore=False):
     try:current=chat_id(browser.address()); original_readable=True
     except ValueError:current=None; original_readable=False
     if current==cid:return remember(browser,role,cid,original)
+    if getattr(browser,'cfg',{}).get('browser')=='edge':
+        raise ValueError('Edge 当前窗口对话已变化，未切换标签或打开新页。')
     p=browser.root/'data'/CACHE
     try:cache=json.loads(p.read_text(encoding='utf-8'))
     except Exception:cache={}
@@ -127,7 +129,7 @@ def select_image(root,expected=None):
     from copy_native_v39 import Browser
     cid=role_id(root,'image')
     require(cid,'未设置固定修图对话')
-    b=Browser(root,'豆包')
+    b=Browser(root,'豆包',role='image')
     require(expected is None or b.target==expected,'固定修图浏览器身份变化')
     select_existing(b,'image',cid,restore=True)
     return cid

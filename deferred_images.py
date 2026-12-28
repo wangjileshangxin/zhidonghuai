@@ -108,21 +108,21 @@ def result_observer(factory,ctx,original,allow,out):
     except StageError as exc:
         if not allow or str(exc)!='原任务浏览器窗口或进程已变化，未激活其他环境。':raise
     from fixed_dialogs import role_id
-    from task04_ads import select_running_window
+    from task04_ads import role_selector
     from task04_browser import load_browser
     from image_dom import read_turn
     from generation_watch import address_state
     import ntpath
     root=ctx['root'];cid=ctx['fixed_chat_id'];token=ctx['image_turn_token'];n=ctx['count']
     require(cid==role_id(root,'image') and token,'固定修图对话不匹配，未切换。')
-    current=select_running_window(load_browser(root))
-    require(ntpath.normcase(current['browser_exe'])==ntpath.normcase(original['browser_exe']),'浏览器路径变化，请打开原来的 AdsPower 环境。')
+    cfg=load_browser(root);current=role_selector(root,cfg,'image')(cfg)
+    require(ntpath.normcase(current['browser_exe'])==ntpath.normcase(original['browser_exe']),'浏览器路径变化，请打开原来的浏览器环境。')
     ob=factory(root,expected=current)
     msg='浏览器已重启，请在原环境选中固定修图页 '+cid+'，显示本批完成 '+token+' 的 '+str(n)+' 张图片后继续，无需重发。'
     if address_state(ob.address())!=('chat',cid):
         from copy_native_v39 import Browser
         from fixed_dialogs import select_existing
-        b=Browser(root,'豆包')
+        b=Browser(root,'豆包',role='image')
         require(b.target==current,msg)
         select_existing(b,'image',cid,restore=False)
     require(address_state(ob.address())==('chat',cid),msg)

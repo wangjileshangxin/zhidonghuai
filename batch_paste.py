@@ -47,13 +47,13 @@ def persist(ctx,out,attempt=False):
     write_json(ctx['root']/'data'/REPORT,out)
 
 class WindowsAdapter:
-    def __init__(self,root,expected=None):
+    def __init__(self,root,expected=None,*,role='image'):
         import win32gui,win32process,win32clipboard,win32con,win32api
-        from task04_ads import select_running_window
+        from task04_ads import role_selector
         from task04_focus import bring_browser
         self.g=win32gui;self.wp=win32process;self.cb=win32clipboard;self.con=win32con;self.wa=win32api;self.root=root
         self.cfg=load_browser(root);require(self.cfg['browser'] in ('adspower','edge'),'自动粘贴请选择 Edge 或 SunBrowser')
-        self.select=select_running_window;self.target=self.select(self.cfg);self.h=self.target['hwnd']
+        self.select=role_selector(root,self.cfg,role);self.target=self.select(self.cfg);self.h=self.target['hwnd']
         require(expected is None or self.target==expected,'原任务浏览器窗口或进程已变化，未激活其他环境。')
         require(bring_browser(self.target,{}),'无法切换到指定浏览器')
     def identity_guard(self):

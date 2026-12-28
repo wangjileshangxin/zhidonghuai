@@ -20,7 +20,7 @@ def exe_matches(exe, cfg):
 def select_unique(windows,cfg):
     matches=[w for w in windows if w.get('class')=='Chrome_WidgetWin_1' and exe_matches(w.get('browser_exe'),cfg) and w.get('visible') and w.get('enabled') and w.get('hwnd') and w.get('pid')]
     if len(matches)!=1 and cfg.get('browser')=='edge':
-        raise RuntimeError(f'找到 {len(matches)} 个与设置路径匹配的 Microsoft Edge 窗口，请只保留一个目标窗口，两个豆包对话放在同一窗口中。')
+        raise RuntimeError(f'找到 {len(matches)} 个与设置路径匹配的 Microsoft Edge 窗口，请使用两个固定对话的全流程入口。')
     if len(matches)!=1:
         raise RuntimeError(f'找到 {len(matches)} 个匹配的 SunBrowser 窗口。请先在 AdsPower 打开唯一目标环境；如为 0，指定实际浏览器 EXE 路径；如有多个，请保留唯一目标窗口。未自动选择其他环境。')
     w=matches[0]
@@ -140,3 +140,54 @@ def open_in_running_window(url,cfg,expected=None,force_new=False):
     responsive_guard(); current=IUIA().iuia.GetFocusedElement()
     if not current or not IUIA().iuia.CompareElements(focused,current): raise RuntimeError('地址栏焦点变化，未执行跳转')
     keyboard.send_keys('{ENTER}'); return True
+
+def _edge_dialog_id(hwnd):
+    """Read the browser address bar only, without activating a tab."""
+    from pywinauto import Desktop
+    from fixed_dialogs import chat_id
+    from copy_browser_address import is_address_control, unique_address, wrapper_values
+    top=Desktop(backend='uia').window(handle=hwnd).wrapper_object()
+    values=[]
+    for edit in top.descendants(control_type='Edit'):
+        info=edit.element_info
+        if not edit.is_visible() or not is_address_control(info.name,getattr(info,'automation_id',''),getattr(info,'class_name','')):
+            continue
+        parent=edit.parent()
+        for _ in range(60):
+            if parent is None or parent.element_info.control_type=='Document':break
+            if parent.element_info.handle==hwnd:
+                values.extend(wrapper_values(edit))
+                break
+            parent=parent.parent()
+    return chat_id(unique_address(values))
+
+def role_selector(root,cfg,role):
+    """Bind by both configured chats, then guard the same pair of native windows."""
+    if role not in ('image','copy'):raise ValueError('未知窗口用途')
+    if cfg['browser']!='edge':return select_running_window
+    from fixed_dialogs import load
+    ids=load(root)
+    if not ids:raise RuntimeError('请先设置两个固定豆包对话，再分别在两个 Edge 窗口打开。')
+    from task04_browser import resolve_browser
+    path=str(resolve_browser(cfg))
+    def snapshot():
+        rows=[w for w in running_windows() if w.get('class')=='Chrome_WidgetWin_1'
+              and w.get('visible') and w.get('enabled') and w.get('hwnd') and w.get('pid')
+              and ntpath.normcase(ntpath.normpath(w.get('browser_exe') or ''))==ntpath.normcase(ntpath.normpath(path))]
+        found={w['hwnd']:{k:w[k] for k in ('hwnd','pid','browser_exe')} for w in rows}
+        if len(found)!=2:
+            raise RuntimeError(f'检测到 {len(found)} 个 Edge 窗口。请保留两个普通窗口，一个选中固定修图对话，另一个选中固定文案对话。')
+        return found
+    pair=snapshot()
+    def identify():
+        chats={h:_edge_dialog_id(h) for h in pair}
+        if set(chats.values())!=set(ids.values()):
+            raise RuntimeError('未找到两个不同的固定对话。请让两个 Edge 窗口分别显示修图和文案对话，勿最小化。')
+        return next(h for h,cid in chats.items() if cid==ids[role])
+    handle=identify()
+    if snapshot()!=pair or identify()!=handle:raise RuntimeError('Edge 对话窗口已变化，未操作。')
+    def bound(current):
+        if current!=cfg or snapshot()!=pair:
+            raise RuntimeError('Edge 窗口或进程已变化，请重新核对两个对话。')
+        return dict(pair[handle])
+    return bound

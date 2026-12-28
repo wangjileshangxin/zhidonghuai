@@ -219,11 +219,13 @@ def check(root=ROOT, progress=None):
         out.update(status='browser_not_found',error=str(e)); return out
     out['selected_browser_exe']=str(resolved) if resolved else None
     ads_target=None
-    if browser_cfg['browser'] in ('adspower','edge'):
+    from fixed_dialogs import role_id
+    if browser_cfg['browser']=='adspower' or (browser_cfg['browser']=='edge' and role_id(root,'image')):
         from task04_ads import select_running_window, running_windows, open_in_running_window
         emit('select_browser',out)
         try:
-            ads_target=select_running_window(browser_cfg)
+            from task04_ads import role_selector
+            ads_target=role_selector(root,browser_cfg,'image')(browser_cfg)
             out['ads_target']=ads_target
         except Exception as e:
             out.update(status='adspower_window_unverified',error=str(e))

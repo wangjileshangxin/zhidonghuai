@@ -613,13 +613,13 @@ class BrowserFocusLost(RuntimeError):
     pass
 
 class Browser:
-    def __init__(self,root,platform):
+    def __init__(self,root,platform,*,role='copy'):
         import win32gui as g
         from pywinauto import Desktop,keyboard,mouse
         from task04_browser import load_browser
-        from task04_ads import select_running_window
+        from task04_ads import role_selector
         from task04_focus import bring_browser
-        self.g=g;self.keyboard=keyboard;self.mouse=mouse;self.desk=Desktop(backend='uia');self.cfg=load_browser(root);self.select=select_running_window;self.platform=platform;self.root=Path(root)
+        self.g=g;self.keyboard=keyboard;self.mouse=mouse;self.desk=Desktop(backend='uia');self.cfg=load_browser(root);self.select=role_selector(root,self.cfg,role);self.platform=platform;self.root=Path(root)
         require(self.cfg['browser'] in ('adspower','edge'),'自动文案请选择 Edge 或 SunBrowser')
         self.target=self.select(self.cfg);self.h=self.target['hwnd'];require(bring_browser(self.target,{}),'无法切换到文案浏览器')
         self.clip=NativeClipboard(g,self.guard)
@@ -863,7 +863,7 @@ class Browser:
                     except Exception:
                         if self.platform!='豆包':raise
                         from auto_draft import AutoAdapter
-                        a=AutoAdapter(self.root,expected=self.target);a.preflight(timeout=5);a.require_empty()
+                        a=AutoAdapter(self.root,expected=self.target,role='copy');a.preflight(timeout=5);a.require_empty()
                     return
             except Exception:pass
             time.sleep(.6)
@@ -884,7 +884,7 @@ class Browser:
             # A text-only UIA composer could still have an old attachment.
             # The same visual empty-draft gate as the image path is necessary.
             from auto_draft import AutoAdapter
-            a=AutoAdapter(self.root,expected=self.target);a.fixed_chat_id=fixed;a.require_fixed_idle()
+            a=AutoAdapter(self.root,expected=self.target,role='copy');a.fixed_chat_id=fixed;a.require_fixed_idle()
             self.check_copy(False)
             self.remember_copy('active',self.address())
             return 'reuse_fixed_conversation'
@@ -1113,7 +1113,7 @@ class Browser:
                 require(idle,'固定文案对话尚未确认空闲；未粘贴、未发送。')
                 self.reveal_copy_latest()
                 from auto_draft import AutoAdapter
-                a=AutoAdapter(self.root,expected=self.target);a.fixed_chat_id=fixed
+                a=AutoAdapter(self.root,expected=self.target,role='copy');a.fixed_chat_id=fixed
                 a.require_fixed_idle()
                 self.check_copy(True)
                 empty_diag={}
@@ -1165,7 +1165,7 @@ class Browser:
             self.keyboard.send_keys('^v',pause=.05)
         else:
             from auto_draft import AutoAdapter
-            a=AutoAdapter(self.root,expected=self.target);a.fixed_chat_id=getattr(self,'fixed_chat_id',None)
+            a=AutoAdapter(self.root,expected=self.target,role='copy');a.fixed_chat_id=getattr(self,'fixed_chat_id',None)
             pt,_=a.preflight(timeout=8);a.require_empty();a.focus_for_paste(pt)
             self.verify_doubao_draft('before_paste','')
             seq=a.set_text(prompt);a.verify_text(prompt,seq);self.check_copy(True)
