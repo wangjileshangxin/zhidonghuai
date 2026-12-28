@@ -20,7 +20,7 @@ def exe_matches(exe, cfg):
 def select_unique(windows,cfg):
     matches=[w for w in windows if w.get('class')=='Chrome_WidgetWin_1' and exe_matches(w.get('browser_exe'),cfg) and w.get('visible') and w.get('enabled') and w.get('hwnd') and w.get('pid')]
     if len(matches)!=1 and cfg.get('browser')=='edge':
-        raise RuntimeError(f'找到 {len(matches)} 个与设置路径匹配的 Microsoft Edge 窗口，请使用两个固定对话的全流程入口。')
+        raise RuntimeError(f'找到 {len(matches)} 个与设置路径匹配的 Microsoft Edge 窗口，请只保留一个 Edge 窗口，在里面打开修图和文案两个固定标签。')
     if len(matches)!=1:
         raise RuntimeError(f'找到 {len(matches)} 个匹配的 SunBrowser 窗口。请先在 AdsPower 打开唯一目标环境；如为 0，指定实际浏览器 EXE 路径；如有多个，请保留唯一目标窗口。未自动选择其他环境。')
     w=matches[0]
@@ -171,7 +171,7 @@ def _edge_dialog_id(hwnd):
             value=unique_address(values)
     return chat_id(value)
 
-def _edge_extension(root,hwnd):
+def _edge_extension(root,hwnd,role=None,*,return_tab=False):
     import json,secrets,win32gui as g
     from http.server import HTTPServer
     from amazon_dom_bridge import handler,PORT,ID_RE
@@ -179,31 +179,49 @@ def _edge_extension(root,hwnd):
     from fixed_dialogs import chat_id
     check_edge_pair(root)
     client=json.loads(extension_pin(root).read_text(encoding='utf-8'))['client_id']
+    from fixed_dialogs import load
+    ids=load(root) if role else None
+    if role and (not ids or role not in ids):raise ValueError('请配置固定修图和文案对话')
     job=secrets.token_hex(16)
     class Probe:
-        result=None
+        result=None;failed=False
         problem='未收到已配对 Edge 扩展响应，请重新加载扩展并刷新两个对话'
         def route(self,path,b):
             if not isinstance(b,dict) or b.get('client_id')!=client:
                 self.problem='收到其他浏览器的扩展响应，请核对 Edge 配对'
                 return 409,{}
             if path=='/job':
-                if b.get('window_protocol')!=1:
+                if b.get('window_protocol')!=1 or (role and b.get('tabs_protocol')!=1):
                     self.problem='Edge 扩展未更新，请重新加载扩展并刷新两个对话'
                     return 200,{}
+                if role:return 200,dict(job_id=job,kind='edge_tabs',dialogs=ids,role=role)
                 return 200,dict(job_id=job,kind='edge_window')
             if path!='/result' or b.get('job_id')!=job:return 409,{}
+            self.tab_id=b.get('tab_id')
             self.result=chat_id(b.get('url')) if b.get('status')=='ok' else None
             self.problem='扩展未读到当前窗口的正式豆包对话，请检查选中的标签和网址'
+            if role:
+                if self.result!=ids[role] or b.get('pair_verified') is not True:
+                    self.result=None
+                    self.problem={'missing_image':'本窗口缺少固定修图标签，请核对修图网址',
+                        'missing_copy':'本窗口缺少固定文案标签，请核对文案网址',
+                        'duplicate_image':'固定修图对话重复打开，请只保留一个',
+                        'duplicate_copy':'固定文案对话重复打开，请只保留一个',
+                        'focus':'请让目标 Edge 窗口保持前台',
+                        'changed':'切换期间标签或网址变化，未继续'}.get(b.get('status'),'未核实同一窗口内的两个固定标签，请刷新页面后再试')
+                    self.failed=True
             return 200,dict(accepted=bool(self.result))
     p=Probe()
     with HTTPServer(('127.0.0.1',PORT),handler(p,PORT)) as server:
         server.timeout=.25;end=time.monotonic()+9
-        while not p.result and time.monotonic()<end:
+        while not p.result and not p.failed and time.monotonic()<end:
             if g.GetForegroundWindow()!=hwnd:raise RuntimeError('核对扩展时前台窗口已改变')
             server.handle_request()
     if g.GetForegroundWindow()!=hwnd:raise RuntimeError('扩展返回时前台窗口已改变')
     if not p.result:raise RuntimeError(p.problem)
+    if return_tab:
+        if type(p.tab_id) is not int or p.tab_id<0:raise RuntimeError('扩展无法核实当前标签编号，请重新加载扩展')
+        return ('edge',p.tab_id)
     return p.result
 
 def edge_current(root,hwnd):
@@ -213,56 +231,33 @@ def edge_current(root,hwnd):
     if not cid:cid=_edge_extension(root,hwnd)
     return 'https://doubao.com/chat/'+cid
 
+
 def role_selector(root,cfg,role,diagnostics=None):
-    """Bind by both configured chats, then guard the same pair of native windows."""
     if role not in ('image','copy'):raise ValueError('未知窗口用途')
     if cfg['browser']!='edge':return select_running_window
-    from fixed_dialogs import load
-    ids=load(root)
-    if not ids:raise RuntimeError('请先设置两个固定豆包对话，再分别在两个 Edge 窗口打开。')
-    from task04_browser import resolve_browser
-    path=str(resolve_browser(cfg))
-    def snapshot():
-        rows=[w for w in running_windows() if w.get('class')=='Chrome_WidgetWin_1'
-              and w.get('visible') and w.get('enabled') and w.get('hwnd') and w.get('pid')
-              and ntpath.normcase(ntpath.normpath(w.get('browser_exe') or ''))==ntpath.normcase(ntpath.normpath(path))]
-        found={w['hwnd']:{k:w[k] for k in ('hwnd','pid','browser_exe')} for w in rows}
-        if len(found)!=2:
-            raise RuntimeError(f'检测到 {len(found)} 个 Edge 窗口。请保留两个普通窗口，一个选中固定修图对话，另一个选中固定文案对话。')
-        return found
-    pair=snapshot()
-    def identify():
-        from task04_focus import bring_browser
-        from fixed_dialogs import chat_id
-        chats={}
-        for h,target in pair.items():
-            d={'hwnd':h,'source':'native'}
-            if diagnostics is not None:diagnostics.append(d)
-            try:cid=_edge_dialog_id(h)
-            except ValueError:raise
-            except Exception:cid=None
-            if not cid:
-                d['source']='foreground'
-                if snapshot()!=pair or not bring_browser(target,{}):raise RuntimeError('无法激活 Edge 窗口 '+str(h))
-                time.sleep(.35)
-                try:cid=_edge_dialog_id(h)
-                except ValueError:raise
-                except Exception:cid=None
-                if not cid:
-                    d['source']='extension'
-                    cid=_edge_extension(root,h)
-            chats[h]=cid
-            d['dialog_id']=cid
-            d['role']=next((k for k,v in ids.items() if v==cid),'unmatched')
-        if set(chats.values())!=set(ids.values()):
-            if len(set(chats.values()))==1:raise RuntimeError('两个 Edge 窗口读到了同一个对话，请分别选中修图和文案标签。')
-            missing='、'.join(label for k,label in [('image','修图'),('copy','文案')] if ids[k] not in chats.values())
-            raise RuntimeError('固定'+missing+'对话编号不匹配，请在固定豆包对话设置中核对原网址。')
-        return next(h for h,cid in chats.items() if cid==ids[role])
-    handle=identify()
-    if snapshot()!=pair or identify()!=handle:raise RuntimeError('Edge 对话窗口已变化，未操作。')
+    target=select_running_window(cfg)
+    if diagnostics is not None:diagnostics.append(dict(hwnd=target['hwnd'],mode='single_window',role=role))
     def bound(current):
-        if current!=cfg or snapshot()!=pair:
-            raise RuntimeError('Edge 窗口或进程已变化，请重新核对两个对话。')
-        return dict(pair[handle])
+        if current!=cfg or select_running_window(current)!=target:
+            raise RuntimeError('Edge 窗口或进程已变化，请重新核对。')
+        return dict(target)
     return bound
+
+def check_edge_tabs(root):
+    from task04_browser import load_browser
+    from fixed_dialogs import load,select_existing
+    from copy_native_v39 import Browser
+    if load_browser(root)['browser']!='edge':raise ValueError('请先选择 Edge')
+    ids=load(root)
+    if not ids:raise ValueError('请先设置两个固定豆包对话')
+    browser=Browser(root,'豆包')
+    for role in ('copy','image'):
+        select_existing(browser,role,ids[role])
+    return '已核实同一 Edge 窗口的文案、修图两个标签，已切回修图。未发送或提交。'
+
+if __name__=='__main__':
+    from pathlib import Path
+    try:print(check_edge_tabs(Path(__file__).resolve().parent))
+    except Exception as exc:
+        print('Edge 检测停止，'+str(exc)[:400])
+        raise SystemExit(1)

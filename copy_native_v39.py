@@ -625,7 +625,7 @@ class Browser:
         self.clip=NativeClipboard(g,self.guard)
         # Source extraction must work from any selected browser tab. AI identity
         # is bound later, after the requested Amazon product has been read.
-        self.initial_id=self.selected_id();self.copy_id=None
+        self.initial_id=None if self.cfg['browser']=='edge' else self.selected_id();self.copy_id=None
         import psutil
         self.session={**self.target,'process_created':psutil.Process(self.target['pid']).create_time()}
         self.copy_tab_file=self.root/'data'/'copy_ai_tabs.json'
@@ -759,7 +759,19 @@ class Browser:
             except Exception:pass
         require(out and len({x[0] for x in out})==len(out),'浏览器标签无法唯一识别');return out
     def selected_id(self,background=False):
-        (self.browser_identity if background else self.guard)();ids=[rid for rid,_,selected in self.tabs() if selected];require(len(ids)==1,'无法核实当前选中浏览器标签');return ids[0]
+        guard=self.browser_identity if background else self.guard
+        guard()
+        if getattr(self,'cfg',{}).get('browser')=='edge':
+            from task04_ads import _edge_extension
+            if not getattr(self,'edge_tab_probe',False):
+                try:
+                    ids=[rid for rid,_,selected in self.tabs() if selected]
+                    if len(ids)==1:return ids[0]
+                except Exception:pass
+            tab=_edge_extension(self.root,self.h,return_tab=True)
+            guard();self.edge_tab_probe=True
+            return tab
+        ids=[rid for rid,_,selected in self.tabs() if selected];require(len(ids)==1,'无法核实当前选中浏览器标签');return ids[0]
     def check_copy(self,fresh=False,background=False):
         if background:
             self.browser_identity();require(self.selected_id(background=True)==self.copy_id,'当前标签不是本次专用文案标签')

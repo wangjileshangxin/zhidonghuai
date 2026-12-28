@@ -53,7 +53,7 @@ def main():
         enabled=reverse[browser.get()]!='default'
         ent.configure(state='normal' if enabled else 'disabled'); bb.configure(state='normal' if enabled else 'disabled')
     bcombo.bind('<<ComboboxSelected>>',browser_sync); browser_sync()
-    ttk.Label(frame,text='同时打开时仅建立主平台的修图任务，不会重复处理。\n保存后，工作台自动使用设置，无需再次选择。\nAdsPower：先打开唯一目标 SunBrowser 环境；留空识别 sunbrowser.exe，识别不到时指定真实内核 EXE。不会直接启动内核。\nEdge：打开两个窗口，分别选中固定修图和文案对话，首次保存后关闭工作台，运行 pair_zy.bat 配对扩展。',justify='left',wraplength=400).pack(anchor='w',pady=(0,12))
+    ttk.Label(frame,text='同时打开时仅建立主平台的修图任务，不会重复处理。\n保存后，工作台自动使用设置，无需再次选择。\nAdsPower：先打开唯一目标 SunBrowser 环境；留空识别 sunbrowser.exe，识别不到时指定真实内核 EXE。不会直接启动内核。\nEdge：同一窗口打开修图和文案两个固定标签，首次保存后关闭工作台，运行 pair_zy.bat 配对扩展。',justify='left',wraplength=400).pack(anchor='w',pady=(0,12))
     status=tk.StringVar(value='尚未修改设置。')
     def save(open_now=False):
         try:

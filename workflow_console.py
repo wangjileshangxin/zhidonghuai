@@ -34,9 +34,9 @@ class App:
         from core import migrate_confirmed_download_dir
         try:migrate_confirmed_download_dir(ROOT/'data'/'config.json')
         except Exception:pass
-        root.title('智赢跨境 · 自动化工作台 V1.12.11');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
+        root.title('智赢跨境 · 自动化工作台 V1.12.12');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root);style.theme_use('clam');style.configure('TButton',font=('Microsoft YaHei UI',10),padding=5);style.configure('TLabel',font=('Microsoft YaHei UI',10));style.configure('Treeview',rowheight=30,font=('Microsoft YaHei UI',10));style.configure('Treeview.Heading',font=('Microsoft YaHei UI',10,'bold'));style.configure('Accent.TButton',background='#1769aa',foreground='white');style.map('Accent.TButton',background=[('active','#12568c')])
-        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.11 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
+        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.12 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -500,6 +500,18 @@ class App:
         self.root.after(400,lambda:threading.Thread(target=work,daemon=True).start())
     def start(self,mode):
         if self.busy:return
+        if mode=='browser' and load_browser(ROOT)['browser']=='edge':
+            self.busy=True;self.set_prompt_enabled(False)
+            for b in self.buttons:b.config(state='disabled')
+            self.summary.set('正在核对 Edge 窗口及两个固定标签，请勿切换窗口')
+            def probe():
+                try:
+                    result=subprocess.run([str(ROOT/'.venv'/'Scripts'/'python.exe'),'-B','-X','utf8',str(ROOT/'task04_ads.py')],cwd=ROOT,capture_output=True,encoding='utf-8',errors='replace',timeout=90,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    text=result.stdout.strip() or result.stderr[-300:] or '未收到 Edge 检测结果'
+                except Exception as e:text='网页检测失败，'+str(e)
+                self.q.put(('edge_checked',text))
+            self.root.after(350,lambda:threading.Thread(target=probe,daemon=True).start())
+            return
         if not (ROOT/'data'/'config.json').is_file():messagebox.showwarning('缺少设置','请先在基础路径设置中保存配置。');return
         if mode=='fresh' and not read_config()['exe'].strip():messagebox.showwarning('缺少设置','请先配置智赢 EXE 路径。');return
         if mode in ('fresh','reuse','prepare'):
@@ -518,6 +530,11 @@ class App:
         try:
             while True:
                 typ,r=self.q.get_nowait()
+                if typ=='edge_checked':
+                    self.busy=False;self.set_prompt_enabled(True)
+                    for b in self.buttons:b.config(state='normal')
+                    self.summary.set(r);self.logline(r);self.root.deiconify();self.root.lift()
+                    continue
                 if typ in ('batch_progress','batch_done'):
                     if r.get('run_id')!=self.batch_id:continue
                     self.render_batch(r)
@@ -681,7 +698,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.11')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.12')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -738,7 +755,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.11','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.12','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -876,7 +893,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.11','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.12','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

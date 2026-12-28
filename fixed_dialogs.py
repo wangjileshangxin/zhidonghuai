@@ -58,12 +58,17 @@ def select_existing(browser,role,cid,*,restore=False):
     Never navigate another existing tab or create a fresh AI conversation.
     """
     browser.guard()
+    if getattr(browser,'cfg',{}).get('browser')=='edge':
+        from task04_ads import _edge_extension
+        require(role_id(browser.root,role)==cid,'固定对话设置已变化')
+        require(_edge_extension(browser.root,browser.h,role)==cid,'Edge 对话编号不一致')
+        browser.guard()
+        rid=browser.selected_id()
+        return remember(browser,role,cid,rid)
     original=browser.selected_id()
     try:current=chat_id(browser.address()); original_readable=True
     except ValueError:current=None; original_readable=False
     if current==cid:return remember(browser,role,cid,original)
-    if getattr(browser,'cfg',{}).get('browser')=='edge':
-        raise ValueError('Edge 当前窗口对话已变化，未切换标签或打开新页。')
     p=browser.root/'data'/CACHE
     try:cache=json.loads(p.read_text(encoding='utf-8'))
     except Exception:cache={}

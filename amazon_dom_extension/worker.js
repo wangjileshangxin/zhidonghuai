@@ -360,18 +360,51 @@ async function processReplyJob(client,job) {
   if(data.status==='ok')await send('ok',{url:data.url,generating:data.generating,text:data.text});
   else await send(data.status||'error');
 }
+async function selectEdgeDialog(job) {
+  const ids=job.dialogs, role=job.role, roles=['image','copy'];
+  if(!ids||!roles.includes(role)||ids.image===ids.copy||
+     !roles.every(k=>typeof ids[k]==='string'&&/^[0-9]{8,30}$/.test(ids[k])))return {status:'invalid'};
+  const w=await chrome.windows.getLastFocused();
+  if(!w.focused||w.type!=='normal')return {status:'focus'};
+  const desired=k=>'https://doubao.com/chat/'+ids[k];
+  const read=async()=>{
+    const rows=await chrome.tabs.query({windowId:w.id});
+    const pair={};
+    for(const k of roles){
+      const matches=rows.filter(t=>t.windowId===w.id&&canonicalDoubao(t.url)===desired(k));
+      if(matches.length!==1)return {status:(matches.length?'duplicate_':'missing_')+k};
+      if(matches[0].pendingUrl||!Number.isInteger(matches[0].id))return {status:'changed'};
+      pair[k]=matches[0];
+    }
+    return pair;
+  };
+  const before=await read();
+  if(before.status)return before;
+  const target=before[role];
+  const current=await chrome.windows.getLastFocused();
+  if(!current.focused||current.id!==w.id)return {status:'focus'};
+  if(!target.active)await chrome.tabs.update(target.id,{active:true});
+  const after=await read(),end=await chrome.windows.getLastFocused();
+  if(after.status||end.id!==w.id||!end.focused||!after[role].active||
+     !roles.every(k=>before[k].id===after[k].id))return {status:'changed'};
+  return {status:'ok',pair_verified:true,url:desired(role)};
+}
 async function poll() {
   if(busy || Date.now()<nextPoll) return;
   busy=true;nextPoll=Date.now()+1200;
   try {
     await expireAmazon();
     const client=await clientId();
-    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
+    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     // Once a job connects, poll it immediately and then at short intervals,
     // not just on the next alarm or a background content-script heartbeat.
     const deadline=Date.now()+95000;
     while(job.job_id && Date.now()<deadline) {
-      try {if(job.kind==='edge_window'){
+      try {if(job.kind==='edge_tabs'){
+        const result=await selectEdgeDialog(job);
+        await post('/result',{client_id:client,job_id:job.job_id,...result});
+        return;
+      }else if(job.kind==='edge_window'){
         const read=async()=>{
           const w=await chrome.windows.getLastFocused();
           if(!w.focused || w.type!=='normal')return null;
@@ -382,7 +415,7 @@ async function poll() {
         };
         const a=await read(),b=await read();
         const ok=a&&b&&a.id===b.id&&a.win===b.win&&a.url===b.url;
-        await post('/result',{client_id:client,job_id:job.job_id,status:ok?'ok':'unverified',url:ok?a.url:null});
+        await post('/result',{client_id:client,job_id:job.job_id,status:ok?'ok':'unverified',url:ok?a.url:null,tab_id:ok?a.id:null});
         return;
       }else if(job.kind==='image_turn')await processImages(client,job);else if(job.kind==='doubao_draft')await processDraftJob(client,job);else if(job.kind==='doubao_reply')await processReplyJob(client,job);else await processJob(client,job);}
       catch(e) {
@@ -390,7 +423,7 @@ async function poll() {
         return;
       }
       await new Promise(resolve=>setTimeout(resolve,1500));
-      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
+      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     }
   } catch { /* No running workbench: stay idle, no page actions. */ }
   finally {busy=false;if(Date.now()>=nextPoll)nextPoll=0;}
