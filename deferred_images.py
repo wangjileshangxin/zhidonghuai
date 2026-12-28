@@ -12,6 +12,12 @@ class PreviousDownloadBlocked(RuntimeError):
         self.job=job
         super().__init__('旧商品 '+product+' 下载未通过回传检查：'+str(reason))
 
+def same_preparation(a,b):
+    # reused is a display flag. All other task fields must agree.
+    if not isinstance(a,dict) or not isinstance(b,dict):return False
+    return (a.get('stage')=='04A.2' and bool(a.get('job_folder'))
+            and {k:v for k,v in a.items() if k!='reused'}=={k:v for k,v in b.items() if k!='reused'})
+
 def validate(c):
     j=c['job']
     require(c.get('fixed_chat_id') and c.get('image_turn_token'), '缺少原固定对话或批号')
@@ -27,7 +33,9 @@ def restore(root):
     t=read(p)
     # Replay only an interrupted local pointer swap. Never replace a newer job.
     for k in ('task03e6_run','task04a_result'):
-        require(read(data/(k+'.json')) in (t['before'][k],t['after'][k]),'任务切换期间记录变化，保留现场。')
+        f=data/(k+'.json')
+        value=read(f) if f.exists() else None
+        require(value in (t['before'][k],t['after'][k]),'任务切换期间记录变化，保留现场。')
     c=_validated_job(root,t['after']['task04a_result'],t['after']['task03e6_run'],read(data/'config.json'),active=True)
     validate(c)
     for k,v in t['after'].items():
@@ -36,7 +44,9 @@ def restore(root):
     p.unlink()
 
 def reports(data):
-    return {k:read(data/(k+'.json')) for k in ('task03e6_run','task04a_result')}
+    active=data/'task04a_result.json'
+    return {'task03e6_run':read(data/'task03e6_run.json'),
+            'task04a_result':read(active) if active.exists() else None}
 
 def prepare(ops,pid,progress,history,protect):
     root=Path(ops.root);data=root/'data'
@@ -44,8 +54,8 @@ def prepare(ops,pid,progress,history,protect):
     slot=data/'deferred_images'
     dest=slot/(pid+'.json')
     active=data/'task04a_result.json'
-    a=read(active) if active.exists() else {}
-    old=a.get('product_id')
+    a=read(active) if active.exists() else None
+    old=(a or {}).get('product_id')
     if old==pid:return
     if old and a.get('status')=='ready_for_ai':
         try:protect(root,pid)
@@ -55,7 +65,10 @@ def prepare(ops,pid,progress,history,protect):
             require(c['product_id']==old and not any((j/k).exists() for k in ('erp_return','erp_submit.json','review_results/.operation.lock')),'旧任务已进入回传，需先核实')
             path=slot/(old+'.json')
             snapshot=reports(data)
-            if path.exists():require(read(path)==snapshot,'存在另一份待回传记录')
+            if path.exists():
+                prior=read(path)
+                require(prior.get('task03e6_run')==snapshot['task03e6_run'] and
+                        same_preparation(prior.get('task04a_result'),snapshot['task04a_result']),'存在另一份待回传记录')
             if not (j/'visual_download.json').exists():
                 h=history(root,old,allow_current_sent=True)
                 require(h and h.get('resume_sent_generation') and h['job_id']==j.name,'旧任务未确认发送，保留草稿')
@@ -74,7 +87,7 @@ def prepare(ops,pid,progress,history,protect):
                 require(snapshot==reports(data) and not path.exists(),'旧图片任务变化或另有暂存记录，未切换')
                 raise PreviousDownloadBlocked(old,j,exc) from exc
             require(snapshot==reports(data),'旧任务在下载期间变化')
-            write_json(path,snapshot)
+            if not path.exists():write_json(path,snapshot)
             progress(phase='image_history',detail='旧商品 '+old+' 已归档，待该编号出现后回传')
             ops.verify_product(pid)
     if dest.exists():

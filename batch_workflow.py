@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.3'
+VERSION='V1.12.4'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -324,10 +324,21 @@ def _isolate(root,failed=None):
     if failed and any(k in str(g.get('error')) for k in ('失焦','插件','扩展','遮挡','浏览器','地址','对话编号改变','标签','窗口')):return None
     dest=data/'skipped_products'/pid
     dest.mkdir(parents=True,exist_ok=True)
-    write_json(dest/'reason.json',dict(product_id=pid,job_id=j.name,old_chat=a.get('fixed_chat_id'),image_chat=cid,
+    duplicate=_held(root,pid)
+    if duplicate:
+        from deferred_images import same_preparation
+        entries=list(dest.glob('task04a_*.json'))
+        if dest.is_symlink() or len(entries)!=1 or entries[0].is_symlink() or not (dest/'reason.json').is_file():return
+        prior=read(entries[0]);why=read(dest/'reason.json')
+        if (not same_preparation(a,prior) or why.get('job_id')!=j.name or why.get('product_id')!=pid
+            or why.get('reason')!=('generation_failed' if failed else 'dialog_changed')
+            or why.get('error')!=g.get('error')):return
+        require(read(entries[0])==prior and read(dest/'reason.json')==why,'原隔离记录已变化。')
+    else:write_json(dest/'reason.json',dict(product_id=pid,job_id=j.name,old_chat=a.get('fixed_chat_id'),image_chat=cid,
                reason='generation_failed' if failed else 'dialog_changed',error=g.get('error'),at=now()))
     require(read(p)==a and read(gp)==g and not any((j/k).exists() for k in IMAGE_ATTEMPTS[3:]),'任务状态已变化，未移出')
-    p.rename(dest/('task04a_'+uuid.uuid4().hex+'.json'))
+    prefix='duplicate_active_' if duplicate else 'task04a_'
+    p.rename(dest/(prefix+uuid.uuid4().hex+'.json'))
     return pid
 
 def _restore_focus_job(root,pid):
@@ -345,7 +356,8 @@ def _restore_focus_job(root,pid):
     if any((j/k).exists() for k in IMAGE_ATTEMPTS[3:]):return
     original=read(data/'task03e6_run.json')
     if original.get('product_id')!=pid or original.get('folder')!=a.get('source_folder') or original.get('count')!=a.get('count'):return
-    if read(data/'image_baselines'/j.name/'task04a_result.json')!=a:return
+    from deferred_images import same_preparation
+    if not same_preparation(read(data/'image_baselines'/j.name/'task04a_result.json'),a):return
     g=read(j/'generation.json')
     if g.get('status')!='generation_unconfirmed' or g.get('downloaded_count')!=0 or g.get('error')!=why.get('error'):return
     if not g.get('run_id') or not a.get('image_turn_token'):return
@@ -432,7 +444,7 @@ def _park_download(root,pid,*,blocked_job=None):
     if a.get('product_id')!=pid or a.get('status')!='ready_for_ai' or a.get('stage')!='04A.2':return
     j=Path(a['job_folder']);base=Path(read_config(data/'config.json')['output']).expanduser()
     if not j.is_absolute() or not j.is_dir() or j.is_symlink() or j.resolve().parent!=base.resolve()/pid/'image_jobs':return
-    if blocked_job is not None and (j.resolve()!=blocked_job.resolve() or _held(root,pid)):return
+    if blocked_job is not None and j.resolve()!=blocked_job.resolve():return
     gp=j/'generation.json';dp=j/'visual_download.json'
     def busy():return any((j/n).exists() for n in IMAGE_ATTEMPTS[4:])
     if busy() or not gp.is_file() or not dp.is_file():return
@@ -457,15 +469,33 @@ def _park_download(root,pid,*,blocked_job=None):
     dest.mkdir(parents=True,exist_ok=True)
     reason='图片下载中断 %d/%d，保留文件，跳过本商品。%s'%(n,a['count'],str(d.get('error',''))[:160])
     if unbound:reason='下载回传凭据不完整，已隔离，不导入、不提交。'
-    if blocked_job is not None:
+    duplicate=_held(root,pid)
+    if duplicate:
+        # Reopening an archived job can restore its active pointer with reused=True.
+        # Preserve the original evidence and never create a second task04a_* entry.
+        if dest.is_symlink() or not (dest/'reason.json').is_file():return
+        entries=list(dest.glob('task04a_*.json'))
+        if len(entries)!=1 or entries[0].is_symlink():return
+        prior=read(entries[0]);why=read(dest/'reason.json')
+        from deferred_images import same_preparation
+        if (not same_preparation(a,prior)
+            or why.get('reason')!=('handoff_unverified' if unbound else 'partial_download')
+            or (why.get('product_id'),why.get('job_id'),why.get('downloaded_count'),why.get('count'))
+            !=(pid,j.name,n,a['count'])):return
+        reason=why.get('error') or reason
+    if blocked_job is not None or duplicate:
         backup=dest/('before_switch_'+uuid.uuid4().hex+'.json')
         write_json(backup,dict(active=a,generation=g,download=d))
         require(read(backup)==dict(active=a,generation=g,download=d),'旧任务备份核对失败')
-    write_json(dest/'reason.json',dict(reason='handoff_unverified' if unbound else 'partial_download',product_id=pid,job_id=j.name,downloaded_count=n,count=a['count'],error=reason,at=now()))
+    if not duplicate:write_json(dest/'reason.json',dict(reason='handoff_unverified' if unbound else 'partial_download',product_id=pid,job_id=j.name,downloaded_count=n,count=a['count'],error=reason,at=now()))
     require(not busy() and read(p)==a and read(dp)==d and read(gp)==g
             and not (data/'pending_image_switch.json').exists() and not (data/'deferred_images'/(pid+'.json')).exists(),
             '下载任务有变化，稍后再试')
-    p.rename(dest/('task04a_'+uuid.uuid4().hex+'.json'))
+    if duplicate:
+        require(list(dest.glob('task04a_*.json'))==entries and read(entries[0])==prior
+                and read(dest/'reason.json')==why,'旧隔离记录已变化，未切换任务。')
+    prefix='duplicate_active_' if duplicate else 'task04a_'
+    p.rename(dest/(prefix+uuid.uuid4().hex+'.json'))
     return reason
 
 def _skip_reason(root,pid,phase,exc):
@@ -795,6 +825,12 @@ def isolated_skip(root,row):
     from pathlib import PureWindowsPath
     pid=row.get('product_id')
     if not root or not product_id(pid) or row.get('status')!='skipped':return False
+    if row.get('skip_phase')=='manual' and row.get('skip_reason')=='人工跳过，待复核 '+pid:
+        try:
+            marker=read(Path(root)/'data'/'manual_holds'/(pid+'.json'))
+            return (marker.get('stage')=='manual_release' and marker.get('product_id')==pid
+                    and marker.get('status')=='released' and bool(marker.get('backup')))
+        except (OSError,ValueError,AttributeError):return False
     if row.get('skip_phase')=='copy' and row.get('image') in ('completed','reused'):
         check={'invalid_reply':_copy_format_skip,'source_missing':source_problem}.get(row.get('copy'))
         return bool(check and row.get('skip_reason') and check(root,pid,row.get('copy_run_id'))==row['skip_reason'])
@@ -1098,6 +1134,13 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     expected=navigate(row,plan)
                     continue
             reason='已移出活动任务，保留旧记录' if _held(root,pid) else None
+            if reason:
+                update(phase='image_history')
+                try:
+                    prior=read(root/'data'/'skipped_products'/pid/'reason.json')
+                    if prior.get('product_id')==pid and prior.get('reason')=='partial_download' and isinstance(prior.get('error'),str) and prior['error']:
+                        reason=prior['error']
+                except (OSError,ValueError,AttributeError):pass
             if not reason:
                 try:
                     if restore_image:
