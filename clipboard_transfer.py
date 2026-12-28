@@ -109,11 +109,12 @@ def copy_on_sta(paths):
     t.start();t.join()
     if errors:raise errors[0]
 
-def prepare(a,ctx,paths):
+def prepare(a,ctx,paths,*,force_shell=False):
     """Select the clipboard carrier BEFORE the one and only Ctrl+V."""
     require(source_files_match(paths,ctx['files']),'待粘贴的归档文件与本批原图不一致。')
     reason=''
     try:
+        if force_shell:raise ValueError('原剪贴板粘贴后一直为空，改用归档文件')
         sequence=verified_source_sequence(ctx)
         require(a.sequence()==sequence,'智赢原剪贴板序号已经变化。')
         snapshot=read_file_clipboard(a)

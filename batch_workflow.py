@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.4'
+VERSION='V1.12.5'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -180,6 +180,9 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
             require(c['product_id']==pid and c['job']==job.resolve() and c.get('fixed_chat_id') and c.get('image_turn_token'),'不是当前固定修图草稿')
             require(not any((job/name).exists() for name in IMAGE_ATTEMPTS[2:]),'已进入后续图片操作')
             a=load_state(c);m=read(marker(c));identity(c,m)
+            from auto_draft import retry_empty
+            if retry_empty(c,a):
+                return {'resume_empty_paste':True,'job_id':job.name,'product_id':pid,'count':c['count']}
             require(can_resume_send(a) and can_resume_send(m) and a.get('run_id')==m.get('run_id'),'未确认原草稿从未点击发送')
             require(all(r.get('fixed_chat_id')==c['fixed_chat_id'] and r.get('image_turn_token')==c['image_turn_token'] for r in (a,m)),'本批图号不符')
             return {'resume_unsent_draft':True,'job_id':job.name,'product_id':pid,'count':c['count']}
@@ -507,7 +510,14 @@ def _skip_reason(root,pid,phase,exc):
     if phase=='image_generate' and _isolate(root,pid)==pid:return msg
     if phase=='image_history' and msg.startswith(('本商品已有未完成','本商品有多个已提交','商品 '+pid+' 的历史图片任务无法合并')):
         p=Path(root)/'data'/'task04a_result.json'
-        if not p.exists() or read(p).get('product_id')!=pid or _isolate(root,pid)==pid:return msg
+        if not p.exists():return msg
+        active=read(p)
+        if active.get('product_id')!=pid:
+            from pathlib import PureWindowsPath
+            other=PureWindowsPath(active.get('job_folder') or '').name
+            if other and other in msg:return None
+            return msg
+        if _isolate(root,pid)==pid:return msg
     if phase=='copy' and msg.startswith(('文案仅部分有内容','旧文案与当前五框内容不一致','现有文案读取不稳定')):return msg
     return None
 
@@ -533,7 +543,9 @@ def _prepare_queue(ops,pid,progress):
         path=Path(ops.root)/'data'/'task04a_result.json'
         if not path.exists():raise
         old=read(path).get('product_id')
-        if not product_id(old) or old==pid or not (_park_download(ops.root,old) or _isolate(ops.root,old)==old):raise
+        if not product_id(old) or old==pid:raise
+        if not (_park_download(ops.root,old) or _isolate(ops.root,old)==old):
+            raise BatchStopped('旧商品 '+old+' 的图片任务未解决，当前商品 '+pid+' 未处理，不计跳过。'+msg) from exc
         ops.verify_product(pid)
         progress(phase='image_history',detail='旧商品 '+old+' 生成未确认，已移出本轮，继续 '+pid)
         prepare(ops,pid,progress,image_history,protect_other_active_draft)
@@ -622,7 +634,8 @@ class NativeOps:
         resume_return=bool(old and old.get('resume_downloaded_return'))
         resume_saved=bool(old and old.get('resume_saved_verification'))
         gallery=bool(old and old.get("resume_gallery"))
-        resume=gallery or resume_unsent or resume_sent or resume_return or resume_saved
+        resume_empty=bool(old and old.get('resume_empty_paste'))
+        resume=resume_empty or gallery or resume_unsent or resume_sent or resume_return or resume_saved
         if old and not resume:
             self.verify_old_images(pid,old)
             return {**old,'reused_saved_image':True,'current_image_count_only_verified':True}
