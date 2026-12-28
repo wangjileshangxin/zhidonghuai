@@ -2,9 +2,15 @@
 from pathlib import Path
 from core import write_json
 from workflow_integrated import read
-from image_stage import load_job, _validated_job, require
+from image_stage import StageError, load_job, _validated_job, require
 from product_steps import image_ref,image_request,image_step_ok
 from return_handoff import automatic_paths
+
+class PreviousDownloadBlocked(RuntimeError):
+    def __init__(self,product,job,reason):
+        self.product=product
+        self.job=job
+        super().__init__('旧商品 '+product+' 下载未通过回传检查：'+str(reason))
 
 def validate(c):
     j=c['job']
@@ -61,7 +67,12 @@ def prepare(ops,pid,progress,history,protect):
                     require(image_step_ok(name,r),'旧批次未完成：'+str(r.get('error') or r.get('status')))
                     if name=='image_generate':
                         require(r.get('conversation_id')==r.get('fixed_chat_id')==c['fixed_chat_id'] and r.get('image_turn_token')==c['image_turn_token'] and r.get('current_turn_verified') is True,'旧批次图号未核实')
-            validate(c)
+            try:
+                validate(c)
+            except StageError as exc:
+                if str(exc)!='本批下载未全部完成或尚未绑定正式对话。':raise
+                require(snapshot==reports(data) and not path.exists(),'旧图片任务变化或另有暂存记录，未切换')
+                raise PreviousDownloadBlocked(old,j,exc) from exc
             require(snapshot==reports(data),'旧任务在下载期间变化')
             write_json(path,snapshot)
             progress(phase='image_history',detail='旧商品 '+old+' 已归档，待该编号出现后回传')

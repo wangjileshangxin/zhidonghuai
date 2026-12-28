@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.2'
+VERSION='V1.12.3'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -425,32 +425,46 @@ def _copy_format_skip(root,pid,uid):
     except (OSError,ValueError,TypeError,AttributeError):pass
     return None
 
-def _park_download(root,pid):
+def _park_download(root,pid,*,blocked_job=None):
     data=Path(root)/'data';p=data/'task04a_result.json'
     if not product_id(pid) or not p.is_file() or (data/'pending_image_switch.json').exists() or (data/'deferred_images'/(pid+'.json')).exists():return
     a=read(p)
     if a.get('product_id')!=pid or a.get('status')!='ready_for_ai' or a.get('stage')!='04A.2':return
     j=Path(a['job_folder']);base=Path(read_config(data/'config.json')['output']).expanduser()
     if not j.is_absolute() or not j.is_dir() or j.is_symlink() or j.resolve().parent!=base.resolve()/pid/'image_jobs':return
+    if blocked_job is not None and (j.resolve()!=blocked_job.resolve() or _held(root,pid)):return
     gp=j/'generation.json';dp=j/'visual_download.json'
     def busy():return any((j/n).exists() for n in IMAGE_ATTEMPTS[4:])
     if busy() or not gp.is_file() or not dp.is_file():return
     g,d=read(gp),read(dp)
-    if d.get('status') not in ('download_outcome_unverified','stopped_before_click') or d.get('manual_test') is not False:return
+    if d.get('manual_test') is not False:return
+    unbound=blocked_job is not None and d.get('status')=='download_file_observed'
+    if not unbound and d.get('status') not in ('download_outcome_unverified','stopped_before_click'):return
     if g.get('status')!='completion_observed' or not g.get('run_id') or g['run_id']!=d.get('run_id'):return
     cid=_fixed_image(data)
     if not cid or not a.get('image_turn_token') or a.get('fixed_chat_id')!=cid:return
     for r in (g,d):
+        # A pre-click failure may precede address capture. Only isolate it;
+        # never authorize import without a conversation binding.
+        pre_click=(r is d and blocked_job is not None and d.get('status')=='stopped_before_click'
+                   and d.get('click_intent') is False and d.get('downloaded_count')==0 and not d.get('conversation_id'))
         if not (r.get('product_id')==pid and r.get('job_id')==j.name and r.get('count')==a['count']
-                and r.get('image_turn_token')==a['image_turn_token'] and r.get('fixed_chat_id')==cid==r.get('conversation_id')
+                and r.get('image_turn_token')==a['image_turn_token'] and r.get('fixed_chat_id')==cid and (pre_click or cid==r.get('conversation_id'))
                 and r.get('erp_modified') is False and r.get('finished_at') and r.get('current_turn_verified') is True):return
     n=d.get('downloaded_count')
-    if type(n)!=int or not 0<=n<a['count']:return
+    if type(n)!=int or not (0<=n<a['count'] or (unbound and n==a['count'])):return
     dest=data/'skipped_products'/pid
     dest.mkdir(parents=True,exist_ok=True)
     reason='图片下载中断 %d/%d，保留文件，跳过本商品。%s'%(n,a['count'],str(d.get('error',''))[:160])
-    write_json(dest/'reason.json',dict(reason='partial_download',product_id=pid,job_id=j.name,downloaded_count=n,count=a['count'],error=reason,at=now()))
-    require(not busy() and read(p)==a and read(dp)==d and read(gp)==g,'下载任务有变化，稍后再试')
+    if unbound:reason='下载回传凭据不完整，已隔离，不导入、不提交。'
+    if blocked_job is not None:
+        backup=dest/('before_switch_'+uuid.uuid4().hex+'.json')
+        write_json(backup,dict(active=a,generation=g,download=d))
+        require(read(backup)==dict(active=a,generation=g,download=d),'旧任务备份核对失败')
+    write_json(dest/'reason.json',dict(reason='handoff_unverified' if unbound else 'partial_download',product_id=pid,job_id=j.name,downloaded_count=n,count=a['count'],error=reason,at=now()))
+    require(not busy() and read(p)==a and read(dp)==d and read(gp)==g
+            and not (data/'pending_image_switch.json').exists() and not (data/'deferred_images'/(pid+'.json')).exists(),
+            '下载任务有变化，稍后再试')
     p.rename(dest/('task04a_'+uuid.uuid4().hex+'.json'))
     return reason
 
@@ -468,9 +482,20 @@ def _skip_reason(root,pid,phase,exc):
     return None
 
 def _prepare_queue(ops,pid,progress):
-    from deferred_images import prepare
+    from deferred_images import prepare,PreviousDownloadBlocked
     try:
         prepare(ops,pid,progress,image_history,protect_other_active_draft)
+    except PreviousDownloadBlocked as exc:
+        old=exc.product
+        require(product_id(old) and old!=pid,'旧任务归属不明，保留断点。')
+        ops.verify_product(pid)
+        reason=_park_download(ops.root,old,blocked_job=exc.job)
+        require(reason,'旧商品 '+old+' 未能安全隔离。请核对该任务的 generation.json 和 visual_download.json，当前商品 '+pid+' 未导入旧图。')
+        progress(phase='image_history',isolated_previous_id=old,isolated_previous_reason=reason,
+                 detail='已隔离旧商品 '+old+'，重新核对当前商品 '+pid)
+        ops.verify_product(pid)
+        prepare(ops,pid,progress,image_history,protect_other_active_draft)
+        ops.verify_product(pid)
     except RuntimeError as exc:
         msg=str(exc)
         if not msg.startswith(('本商品已有未完成','商品 ','旧批次未完成','generation_watch.py 停止','固定对话或本批图号与归档不一致')):raise
