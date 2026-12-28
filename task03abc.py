@@ -15,6 +15,10 @@ class ImagesPending(RuntimeError):
     """Only explicit, read-only readiness failures are retried."""
 
 
+class ForegroundPending(RuntimeError):
+    """Retry only during read-only thumbnail sampling."""
+
+
 def ready_unique(nodes, aid, typ):
     found={n['hwnd']:n for n in nodes if n['automation_id']==aid and n['type']==typ and n['visible'] and n['enabled']}
     if not found: raise ImagesPending('等待控件 '+aid)
@@ -61,15 +65,29 @@ def wait_images(probe, guard, publish, *, timeout=90, clock=time.monotonic, slee
     """Two consecutive identical verified image sets; no click in this loop."""
     start=clock(); deadline=start+timeout; attempt=0; previous=None
     while clock()<deadline:
-        guard(); attempt+=1
+        attempt+=1
         try:
-            signature,value=probe()
+            guard()
+            try:
+                signature,value=probe()
+            finally:
+                guard()
+        except ForegroundPending:
+            previous=None
+            until=min(deadline,clock()+10)
+            publish({'attempt':attempt,'state':'等待智赢回到前台，尚未复制','elapsed_seconds':round(clock()-start,2)})
+            while clock()<until:
+                sleep(min(.25,max(0,until-clock())))
+                try:guard()
+                except ForegroundPending:continue
+                break
+            else:raise RuntimeError('智赢未回到前台，未执行复制')
+            continue
         except ImagesPending as e:
             previous=None; state=str(e); stable=False
         else:
             stable=previous==signature and previous is not None
             previous=signature; state='图片区域就绪' if stable else '等待图槽二次稳定核对'
-        guard()
         if clock()>=deadline:break
         publish({'attempt':attempt,'state':state,'elapsed_seconds':round(clock()-start,2)})
         if stable:return value
@@ -122,7 +140,15 @@ def classify(img, ref):
                      and (int(xs.max())-int(xs.min())+1)>=a.shape[1]*.55
                      and (int(ys.max())-int(ys.min())+1)>=a.shape[0]*.45)
     state='placeholder' if diff<9 else ('image_candidate' if dark>.035 or chroma>.035 or light_candidate else 'uncertain')
+    # Faint detail is not evidence of an empty camera tile or a verified
+    # photo. Keep it provisional through both copy and return checks.
+    state=refine_slot(state,diff,dark,chroma)
     return {'state':state,'reference_difference':round(diff,3),'dark_fraction':round(dark,4),'color_fraction':round(chroma,4)}
+
+def refine_slot(state,diff,dark,chroma):
+    if state=='placeholder' and 4<=diff<9 and dark>=.002 and chroma>=.002:
+        return 'uncertain'
+    return state
 
 def structurally_ready_slots(records):
     """Photo controls can be light; copying is still separately verified.
@@ -239,7 +265,8 @@ def run(expected_product_id=None):
         def snapshot(): return [{'hwnd':h,'title':g.GetWindowText(h),'nodes':scan(h,True)} for h in same_tops()]
         def check(h,pt):
             if not g.IsWindow(h) or pid(h)!=process or not g.IsWindowVisible(h) or not g.IsWindowEnabled(h): raise ImagesPending('目标控件暂时变化')
-            if pid(g.GetForegroundWindow())!=process: raise RuntimeError('前台已切换，停止')
+            fg=g.GetForegroundWindow()
+            if not fg or pid(fg)!=process: raise ForegroundPending('前台已切换，停止')
             hit=g.WindowFromPoint(pt)
             if hit!=h and not g.IsChild(h,hit):
                 report.setdefault('capture_obstructions',[]).append({'label':'image_or_menu','target':h,'point':list(pt),'hit':hit,'hit_class':g.GetClassName(hit) if hit else '', 'hit_title':g.GetWindowText(hit) if hit else ''})
@@ -267,8 +294,8 @@ def run(expected_product_id=None):
         if g.GetForegroundWindow()!=root: wrap(root).set_focus()
         def guard():
             if not g.IsWindow(root) or pid(root)!=process: raise RuntimeError('智赢窗口身份变化，停止')
-            if g.GetForegroundWindow()!=root: raise RuntimeError('前台窗口已改变，停止')
             if not g.IsWindowEnabled(root): raise RuntimeError('智赢存在模态提示框，停止')
+            if g.GetForegroundWindow()!=root: raise ForegroundPending('前台窗口已改变，停止')
         guard()
         from erp_hover import HoverParking
         parking=HoverParking(g,root,guard)
