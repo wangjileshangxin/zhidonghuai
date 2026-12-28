@@ -225,10 +225,10 @@ def check(root=ROOT, progress=None):
         emit('select_browser',out)
         try:
             from task04_ads import role_selector
-            ads_target=role_selector(root,browser_cfg,'image')(browser_cfg)
+            ads_target=role_selector(root,browser_cfg,'image',out.setdefault('window_checks',[]))(browser_cfg)
             out['ads_target']=ads_target
         except Exception as e:
-            out.update(status='adspower_window_unverified',error=str(e))
+            out.update(status='edge_window_unverified' if browser_cfg['browser']=='edge' else 'adspower_window_unverified',error=str(e))
             try: out['local_chromium_windows']=running_windows()
             except Exception: pass
             return out

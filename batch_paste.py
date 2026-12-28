@@ -62,6 +62,11 @@ class WindowsAdapter:
         from adaptive_wait import is_hung
         self.identity_guard();require(not is_hung(self.h),'目标浏览器无响应；未重复操作')
     def empty_address(self):
+        if getattr(self,'cfg',{}).get('browser')=='edge' and getattr(self,'fixed_chat_id',None):
+            from task04_ads import edge_current
+            from fixed_dialogs import chat_id
+            self.guard();value=edge_current(self.root,self.h);self.guard()
+            return chat_id(value)==self.fixed_chat_id
         from pywinauto import Desktop
         from task04b86_engine import address_name
         self.guard(); w=Desktop(backend='uia').window(handle=self.h).wrapper_object(); values=[]

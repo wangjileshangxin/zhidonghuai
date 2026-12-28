@@ -227,6 +227,10 @@ class Observer(WindowsAdapter):
         require(select_image(self.root,self.target)==cid,'恢复的固定修图对话与本任务不一致')
         require(address_state(self.address())==('chat',cid),'恢复后没有核实原修图对话')
     def address(self):
+        if getattr(self,'cfg',{}).get('browser')=='edge':
+            from task04_ads import edge_current
+            self.guard();value=edge_current(self.root,self.h);self.guard()
+            return value
         from pywinauto import Desktop
         from task04b86_engine import address_name
         self.guard();controls=[]

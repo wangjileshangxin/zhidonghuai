@@ -142,26 +142,78 @@ def open_in_running_window(url,cfg,expected=None,force_new=False):
     keyboard.send_keys('{ENTER}'); return True
 
 def _edge_dialog_id(hwnd):
-    """Read the browser address bar only, without activating a tab."""
+    """Read only the native omnibox or the unique top-level document URL."""
     from pywinauto import Desktop
     from fixed_dialogs import chat_id
     from copy_browser_address import is_address_control, unique_address, wrapper_values
     top=Desktop(backend='uia').window(handle=hwnd).wrapper_object()
+    def owned(control):
+        parent=control.parent()
+        for _ in range(60):
+            if parent is None or parent.element_info.control_type=='Document':return False
+            if parent.element_info.handle==hwnd:return True
+            parent=parent.parent()
+        return False
     values=[]
     for edit in top.descendants(control_type='Edit'):
         info=edit.element_info
-        if not edit.is_visible() or not is_address_control(info.name,getattr(info,'automation_id',''),getattr(info,'class_name','')):
-            continue
-        parent=edit.parent()
-        for _ in range(60):
-            if parent is None or parent.element_info.control_type=='Document':break
-            if parent.element_info.handle==hwnd:
-                values.extend(wrapper_values(edit))
-                break
-            parent=parent.parent()
-    return chat_id(unique_address(values))
+        aid=str(getattr(info,'automation_id','') or '')
+        if not (is_address_control(info.name,aid,getattr(info,'class_name','')) or aid.casefold()=='addresseditbox'):continue
+        if edit.is_visible() and owned(edit):values.extend(wrapper_values(edit))
+    value=unique_address(values)
+    if not value:
+        docs=[d for d in top.descendants(control_type='Document') if d.is_visible() and owned(d)]
+        if len(docs)==1:
+            # Never read the document body as an address.
+            for get in (lambda:docs[0].iface_value.CurrentValue,lambda:docs[0].legacy_properties().get('Value')):
+                try:values.append(get())
+                except Exception:pass
+            value=unique_address(values)
+    return chat_id(value)
 
-def role_selector(root,cfg,role):
+def _edge_extension(root,hwnd):
+    import json,secrets,win32gui as g
+    from http.server import HTTPServer
+    from amazon_dom_bridge import handler,PORT,ID_RE
+    from task04_browser import check_edge_pair,extension_pin
+    from fixed_dialogs import chat_id
+    check_edge_pair(root)
+    client=json.loads(extension_pin(root).read_text(encoding='utf-8'))['client_id']
+    job=secrets.token_hex(16)
+    class Probe:
+        result=None
+        problem='未收到已配对 Edge 扩展响应，请重新加载扩展并刷新两个对话'
+        def route(self,path,b):
+            if not isinstance(b,dict) or b.get('client_id')!=client:
+                self.problem='收到其他浏览器的扩展响应，请核对 Edge 配对'
+                return 409,{}
+            if path=='/job':
+                if b.get('window_protocol')!=1:
+                    self.problem='Edge 扩展未更新，请重新加载扩展并刷新两个对话'
+                    return 200,{}
+                return 200,dict(job_id=job,kind='edge_window')
+            if path!='/result' or b.get('job_id')!=job:return 409,{}
+            self.result=chat_id(b.get('url')) if b.get('status')=='ok' else None
+            self.problem='扩展未读到当前窗口的正式豆包对话，请检查选中的标签和网址'
+            return 200,dict(accepted=bool(self.result))
+    p=Probe()
+    with HTTPServer(('127.0.0.1',PORT),handler(p,PORT)) as server:
+        server.timeout=.25;end=time.monotonic()+9
+        while not p.result and time.monotonic()<end:
+            if g.GetForegroundWindow()!=hwnd:raise RuntimeError('核对扩展时前台窗口已改变')
+            server.handle_request()
+    if g.GetForegroundWindow()!=hwnd:raise RuntimeError('扩展返回时前台窗口已改变')
+    if not p.result:raise RuntimeError(p.problem)
+    return p.result
+
+def edge_current(root,hwnd):
+    try:cid=_edge_dialog_id(hwnd)
+    except ValueError:raise
+    except Exception:cid=None
+    if not cid:cid=_edge_extension(root,hwnd)
+    return 'https://doubao.com/chat/'+cid
+
+def role_selector(root,cfg,role,diagnostics=None):
     """Bind by both configured chats, then guard the same pair of native windows."""
     if role not in ('image','copy'):raise ValueError('未知窗口用途')
     if cfg['browser']!='edge':return select_running_window
@@ -180,9 +232,32 @@ def role_selector(root,cfg,role):
         return found
     pair=snapshot()
     def identify():
-        chats={h:_edge_dialog_id(h) for h in pair}
+        from task04_focus import bring_browser
+        from fixed_dialogs import chat_id
+        chats={}
+        for h,target in pair.items():
+            d={'hwnd':h,'source':'native'}
+            if diagnostics is not None:diagnostics.append(d)
+            try:cid=_edge_dialog_id(h)
+            except ValueError:raise
+            except Exception:cid=None
+            if not cid:
+                d['source']='foreground'
+                if snapshot()!=pair or not bring_browser(target,{}):raise RuntimeError('无法激活 Edge 窗口 '+str(h))
+                time.sleep(.35)
+                try:cid=_edge_dialog_id(h)
+                except ValueError:raise
+                except Exception:cid=None
+                if not cid:
+                    d['source']='extension'
+                    cid=_edge_extension(root,h)
+            chats[h]=cid
+            d['dialog_id']=cid
+            d['role']=next((k for k,v in ids.items() if v==cid),'unmatched')
         if set(chats.values())!=set(ids.values()):
-            raise RuntimeError('未找到两个不同的固定对话。请让两个 Edge 窗口分别显示修图和文案对话，勿最小化。')
+            if len(set(chats.values()))==1:raise RuntimeError('两个 Edge 窗口读到了同一个对话，请分别选中修图和文案标签。')
+            missing='、'.join(label for k,label in [('image','修图'),('copy','文案')] if ids[k] not in chats.values())
+            raise RuntimeError('固定'+missing+'对话编号不匹配，请在固定豆包对话设置中核对原网址。')
         return next(h for h,cid in chats.items() if cid==ids[role])
     handle=identify()
     if snapshot()!=pair or identify()!=handle:raise RuntimeError('Edge 对话窗口已变化，未操作。')

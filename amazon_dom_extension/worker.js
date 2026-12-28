@@ -366,18 +366,31 @@ async function poll() {
   try {
     await expireAmazon();
     const client=await clientId();
-    let job=await post('/job',{client_id:client,protocol:2,image_protocol:1,draft_protocol:1,reply_protocol:1});
+    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     // Once a job connects, poll it immediately and then at short intervals,
     // not just on the next alarm or a background content-script heartbeat.
     const deadline=Date.now()+95000;
     while(job.job_id && Date.now()<deadline) {
-      try {if(job.kind==='image_turn')await processImages(client,job);else if(job.kind==='doubao_draft')await processDraftJob(client,job);else if(job.kind==='doubao_reply')await processReplyJob(client,job);else await processJob(client,job);}
+      try {if(job.kind==='edge_window'){
+        const read=async()=>{
+          const w=await chrome.windows.getLastFocused();
+          if(!w.focused || w.type!=='normal')return null;
+          const tabs=await chrome.tabs.query({active:true,windowId:w.id});
+          if(tabs.length!==1 || tabs[0].pendingUrl)return null;
+          const url=canonicalDoubao(tabs[0].url);
+          return url&&!url.endsWith('/chat/')?{id:tabs[0].id,win:w.id,url}:null;
+        };
+        const a=await read(),b=await read();
+        const ok=a&&b&&a.id===b.id&&a.win===b.win&&a.url===b.url;
+        await post('/result',{client_id:client,job_id:job.job_id,status:ok?'ok':'unverified',url:ok?a.url:null});
+        return;
+      }else if(job.kind==='image_turn')await processImages(client,job);else if(job.kind==='doubao_draft')await processDraftJob(client,job);else if(job.kind==='doubao_reply')await processReplyJob(client,job);else await processJob(client,job);}
       catch(e) {
         try {await post('/result',{client_id:client,job_id:job.job_id,status:'error',error:'本地扩展执行异常：'+String(e).slice(0,250)});}catch{}
         return;
       }
       await new Promise(resolve=>setTimeout(resolve,1500));
-      job=await post('/job',{client_id:client,protocol:2,image_protocol:1,draft_protocol:1,reply_protocol:1});
+      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     }
   } catch { /* No running workbench: stay idle, no page actions. */ }
   finally {busy=false;if(Date.now()>=nextPoll)nextPoll=0;}

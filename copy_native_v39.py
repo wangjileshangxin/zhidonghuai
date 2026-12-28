@@ -678,6 +678,11 @@ class Browser:
         except Exception:pass
         return False
     def address(self,background=False):
+        if getattr(self,'cfg',{}).get('browser')=='edge':
+            from task04_ads import edge_current
+            guard=self.browser_identity if background else self.guard
+            guard();value=edge_current(self.root,self.h);guard()
+            return value
         # Non-invasive: safe during composition. Never steal focus here.
         from copy_browser_address import is_address_control,wrapper_values,unique_address
         guard=self.browser_identity if background else self.guard
