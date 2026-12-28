@@ -6,6 +6,7 @@ from pathlib import Path
 from http.server import HTTPServer
 from fixed_dialogs import chat_id
 from batch_paste import fresh_url
+from task04_browser import extension_pin
 from amazon_dom_bridge import handler,ID_RE
 from amazon_dom_bridge_config import PORT
 
@@ -56,7 +57,7 @@ class DraftSession:
         if not isinstance(expected,str) or len(expected)>40000:raise ValueError('文案超出输入框核验长度限制（40000字符）')
         self.expected=normalized(expected);self.diag=diag;self.require_reply=require_reply
         self.job=secrets.token_hex(16);self.finished=False;self.connected=False
-        try:self.client=json.loads((Path(root)/'data'/'amazon_dom_client.json').read_text(encoding='utf-8'))['client_id']
+        try:self.client=json.loads(extension_pin(root).read_text(encoding='utf-8'))['client_id']
         except Exception as e:raise RuntimeError('未找到原 Amazon 扩展配对，请先使用仅采集原文完成配对') from e
         if not isinstance(self.client,str) or not ID_RE.fullmatch(self.client):raise ValueError('原扩展配对记录无效')
         self.diag.update(state='waiting_draft_extension',verified=False,expected_chars=len(expected),expected_normalized_chars=len(self.expected),expected_sha256=fingerprint(self.expected),samples=0)

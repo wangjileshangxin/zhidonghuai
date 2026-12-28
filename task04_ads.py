@@ -7,6 +7,10 @@ from adaptive_wait import wait_responsive,wait_value,is_hung
 
 def exe_matches(exe, cfg):
     if not isinstance(exe,str) or not exe: return False
+    if cfg.get('browser')=='edge':
+        from task04_browser import resolve_browser
+        if ntpath.basename(exe).casefold()!='msedge.exe':return False
+        return ntpath.normcase(ntpath.normpath(exe))==ntpath.normcase(ntpath.normpath(str(resolve_browser(cfg))))
     path=cfg.get('exe','')
     if path:
         return ntpath.normcase(ntpath.normpath(exe))==ntpath.normcase(ntpath.normpath(path))
@@ -15,6 +19,8 @@ def exe_matches(exe, cfg):
 
 def select_unique(windows,cfg):
     matches=[w for w in windows if w.get('class')=='Chrome_WidgetWin_1' and exe_matches(w.get('browser_exe'),cfg) and w.get('visible') and w.get('enabled') and w.get('hwnd') and w.get('pid')]
+    if len(matches)!=1 and cfg.get('browser')=='edge':
+        raise RuntimeError(f'找到 {len(matches)} 个与设置路径匹配的 Microsoft Edge 窗口，请只保留一个目标窗口，两个豆包对话放在同一窗口中。')
     if len(matches)!=1:
         raise RuntimeError(f'找到 {len(matches)} 个匹配的 SunBrowser 窗口。请先在 AdsPower 打开唯一目标环境；如为 0，指定实际浏览器 EXE 路径；如有多个，请保留唯一目标窗口。未自动选择其他环境。')
     w=matches[0]
@@ -61,11 +67,11 @@ def open_in_running_window(url,cfg,expected=None,force_new=False):
     from pywinauto import Desktop, keyboard
     from pywinauto.uia_defines import IUIA
     target=select_running_window(cfg)
-    if expected is not None and target!=expected: raise RuntimeError('本次目标 SunBrowser 已变化，停止')
+    if expected is not None and target!=expected: raise RuntimeError('本次目标浏览器 已变化，停止')
     def identity():
-        if select_running_window(cfg)!=target:raise RuntimeError('本次目标 SunBrowser 已变化，停止')
-    if not wait_responsive(target['hwnd'],identity,timeout=45):raise RuntimeError('SunBrowser 持续无响应，未打开新标签')
-    if not bring_browser(target,{}): raise RuntimeError('SunBrowser 前台切换失败')
+        if select_running_window(cfg)!=target:raise RuntimeError('本次目标浏览器 已变化，停止')
+    if not wait_responsive(target['hwnd'],identity,timeout=45):raise RuntimeError('目标浏览器持续无响应，未打开新标签')
+    if not bring_browser(target,{}): raise RuntimeError('目标浏览器前台切换失败')
     def guard():
         if select_running_window(cfg)!=target or g.GetForegroundWindow()!=target['hwnd']:
             raise RuntimeError('目标浏览器已变化或失去焦点，停止导航')
@@ -87,7 +93,7 @@ def open_in_running_window(url,cfg,expected=None,force_new=False):
         guard();return values[0] if len(values)==1 else None
     def responsive_guard():
         guard()
-        if not wait_responsive(target['hwnd'],guard,timeout=30):raise RuntimeError('SunBrowser 持续无响应，停止导航')
+        if not wait_responsive(target['hwnd'],guard,timeout=30):raise RuntimeError('目标浏览器持续无响应，停止导航')
     responsive_guard();current= current_platform()
     tabs=[];names=[]
     if current!=wanted:

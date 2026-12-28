@@ -52,10 +52,10 @@ class WindowsAdapter:
         from task04_ads import select_running_window
         from task04_focus import bring_browser
         self.g=win32gui;self.wp=win32process;self.cb=win32clipboard;self.con=win32con;self.wa=win32api;self.root=root
-        self.cfg=load_browser(root);require(self.cfg['browser']=='adspower','本轮自动粘贴仅验收 AdsPower / SunBrowser；其他浏览器保留原功能')
+        self.cfg=load_browser(root);require(self.cfg['browser'] in ('adspower','edge'),'自动粘贴请选择 Edge 或 SunBrowser')
         self.select=select_running_window;self.target=self.select(self.cfg);self.h=self.target['hwnd']
         require(expected is None or self.target==expected,'原任务浏览器窗口或进程已变化，未激活其他环境。')
-        require(bring_browser(self.target,{}),'无法切换到指定 SunBrowser')
+        require(bring_browser(self.target,{}),'无法切换到指定浏览器')
     def identity_guard(self):
         require(self.select(self.cfg)==self.target and self.g.GetForegroundWindow()==self.h and not self.g.IsIconic(self.h),'目标浏览器变化或失焦；未重复操作')
     def guard(self):

@@ -1,12 +1,13 @@
 import time,json,secrets,base64
 from http.server import HTTPServer
+from task04_browser import extension_pin
 from amazon_dom_bridge import handler,PORT,ID_RE
 from image_stage import require,decode_image,FORMATS
 from batch_paste import now
 
 class Reader:
  def __init__(self,root,cid,token,count,index):
-    self.client=json.loads((root/'data'/'amazon_dom_client.json').read_text(encoding='utf-8-sig'))['client_id']
+    self.client=json.loads(extension_pin(root).read_text(encoding='utf-8-sig'))['client_id']
     require(ID_RE.fullmatch(self.client),'请先配对原扩展')
     self.job=dict(kind='image_turn',job_id=secrets.token_hex(16),url='https://doubao.com/chat/'+cid,cid=cid,token=token,count=count,index=index)
     self.result=None;self.parts=[];self.size=0;self.connected=False;self.reason="no_extension_contact"

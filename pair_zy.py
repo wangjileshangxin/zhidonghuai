@@ -11,11 +11,13 @@ class Scan:
                 self.ids[c]=b.get('image_protocol')==1
         return 200,{}
 def run(root,seconds=45,window=12,ask=input,port=PORT):
-    pin=root/'data'/'amazon_dom_client.json'
+    from task04_browser import extension_pin,edge_selected
+    pin=extension_pin(root)
     if not (root/'data').is_dir():return '请放到工作台主目录。'
+    print('配对目标', 'Microsoft Edge' if edge_selected(root) else '原浏览器')
     old=pin.read_bytes() if pin.exists() else None
-    s=Scan()
-    print('正在检测，请保持唯一要绑定的 SunBrowser 打开，点击一次智赢 Amazon 原文采集插件图标。')
+    s=Scan();s.edge_only=edge_selected(root)
+    print('正在检测，请保持唯一要绑定的浏览器 打开，点击一次智赢 Amazon 原文采集插件图标。')
     with HTTPServer(('127.0.0.1',port),handler(s,port)) as srv:
         srv.timeout=.25
         end=time.monotonic()+seconds

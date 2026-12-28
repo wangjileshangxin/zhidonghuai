@@ -620,7 +620,7 @@ class Browser:
         from task04_ads import select_running_window
         from task04_focus import bring_browser
         self.g=g;self.keyboard=keyboard;self.mouse=mouse;self.desk=Desktop(backend='uia');self.cfg=load_browser(root);self.select=select_running_window;self.platform=platform;self.root=Path(root)
-        require(self.cfg['browser']=='adspower','自动文案试运行仅支持当前 AdsPower/SunBrowser')
+        require(self.cfg['browser'] in ('adspower','edge'),'自动文案请选择 Edge 或 SunBrowser')
         self.target=self.select(self.cfg);self.h=self.target['hwnd'];require(bring_browser(self.target,{}),'无法切换到文案浏览器')
         self.clip=NativeClipboard(g,self.guard)
         # Source extraction must work from any selected browser tab. AI identity
@@ -634,12 +634,12 @@ class Browser:
         # Separate a genuinely changed browser from a temporary loss of
         # foreground. Never recover from ambiguous or changed window identity.
         try:current=self.select(self.cfg)
-        except Exception as e:raise BrowserIdentityChanged('目标 SunBrowser 窗口无法唯一核实：'+str(e)[:200]) from e
-        if current!=self.target:raise BrowserIdentityChanged('目标 SunBrowser HWND/PID/EXE 已变化，停止')
+        except Exception as e:raise BrowserIdentityChanged('目标浏览器 窗口无法唯一核实：'+str(e)[:200]) from e
+        if current!=self.target:raise BrowserIdentityChanged('目标浏览器 HWND/PID/EXE 已变化，停止')
     def guard(self):
         self.browser_identity()
         if self.g.GetForegroundWindow()!=self.h or self.g.IsIconic(self.h):
-            raise BrowserFocusLost('目标 SunBrowser 暂时失去前台')
+            raise BrowserFocusLost('目标浏览器 暂时失去前台')
     def source_guard(self,rid):
         # Only at read-only Amazon stage boundaries, never inside a key
         # sequence, AI composition, or ERP writing. A changed tab is fatal.

@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.8'
+VERSION='V1.12.9'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -560,8 +560,10 @@ class NativeOps:
         from task04_browser import load_browser
         cfg=read_config(self.root/'data'/'config.json')
         require(cfg['exe'].strip(),'请先保存智赢 EXE 路径。')
-        require(cfg['copy_ai']=='豆包' and load_ai_settings(self.root)['primary']=='豆包' and load_browser(self.root)['browser']=='adspower','首版连续处理仅支持豆包图片 + 豆包文案 + AdsPower；其他模式仍可单独运行。')
+        require(cfg['copy_ai']=='豆包' and load_ai_settings(self.root)['primary']=='豆包' and load_browser(self.root)['browser'] in ('adspower','edge'),'连续处理请选择豆包图片和文案，并使用 Edge 或 SunBrowser。')
         require(load(self.root),'请先设置两个独立固定豆包对话。')
+        from task04_browser import check_edge_pair
+        check_edge_pair(self.root)
         from task04b86 import verify
         verify(self.root)
         require((self.root/'.venv'/'Scripts'/'python.exe').is_file(),'Python 环境缺失。')

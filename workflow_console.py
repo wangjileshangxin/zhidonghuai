@@ -34,9 +34,9 @@ class App:
         from core import migrate_confirmed_download_dir
         try:migrate_confirmed_download_dir(ROOT/'data'/'config.json')
         except Exception:pass
-        root.title('智赢跨境 · 自动化工作台 V1.12.8');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
+        root.title('智赢跨境 · 自动化工作台 V1.12.9');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root);style.theme_use('clam');style.configure('TButton',font=('Microsoft YaHei UI',10),padding=5);style.configure('TLabel',font=('Microsoft YaHei UI',10));style.configure('Treeview',rowheight=30,font=('Microsoft YaHei UI',10));style.configure('Treeview.Heading',font=('Microsoft YaHei UI',10,'bold'));style.configure('Accent.TButton',background='#1769aa',foreground='white');style.map('Accent.TButton',background=[('active','#12568c')])
-        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.8 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
+        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.9 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -681,7 +681,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.8')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.9')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -723,7 +723,7 @@ class App:
         from auto_draft import REPORT,load_state,can_resume_send
         try:
             c=load_job(ROOT)
-            if c['platform']!='豆包' or load_browser(ROOT)['browser']!='adspower':raise ValueError('自动草稿目前仅适配豆包 + AdsPower。')
+            if c['platform']!='豆包' or load_browser(ROOT)['browser'] not in ('adspower','edge'):raise ValueError('自动草稿请使用豆包和 Edge 或 SunBrowser。')
             if resume:
                 if not can_resume_send(load_state(c)):raise ValueError('没有明确未发送的草稿，禁止重复发送。')
             elif marker(c).exists() or load_state(c) is not None:
@@ -738,7 +738,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.8','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.9','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -769,7 +769,7 @@ class App:
             bound=g.get('conversation_id')
             if c['count']>1:require(bound,'本批尚无正式对话绑定，请先继续当前任务（恢复）。')
             hint=('\n本任务对话编号：'+str(bound)) if bound else ''
-            if not messagebox.askyesno('方案B 本批下载','请先在原 SunBrowser 选中当前商品已生成完成的图片对话。确认不是历史商品或文案页。'+hint+'\n每张图只点击下载一次，不发送；仅本批正式会话且全部文件核验成功时自动添加至智赢。是否开始？',parent=self.root):return
+            if not messagebox.askyesno('方案B 本批下载','请先在原浏览器 选中当前商品已生成完成的图片对话。确认不是历史商品或文案页。'+hint+'\n每张图只点击下载一次，不发送；仅本批正式会话且全部文件核验成功时自动添加至智赢。是否开始？',parent=self.root):return
             self.start_visual_download(a,manual=True)
         except Exception as e:messagebox.showwarning('方案B 下载停止',str(e),parent=self.root)
     def start_visual_download(self,r,manual=False):
@@ -801,7 +801,7 @@ class App:
             if can_resume_send(a):
                 if c.get('fixed_chat_id') and c.get('image_turn_token'):
                     self.start_auto_draft(resume=True);return
-                if messagebox.askyesno('恢复原草稿','请先在原 SunBrowser 中选中本批未发送的豆包对话，确认图片和提示词仍在原输入框中。若已经发送，请选否。仅重新检测发送，不粘贴。是否恢复？',parent=self.root):self.start_auto_draft(resume=True)
+                if messagebox.askyesno('恢复原草稿','请先在原浏览器 中选中本批未发送的豆包对话，确认图片和提示词仍在原输入框中。若已经发送，请选否。仅重新检测发送，不粘贴。是否恢复？',parent=self.root):self.start_auto_draft(resume=True)
                 return
             dp=c['job']/'visual_download.json'
             if dp.exists() and read(dp).get('click_intent'):
@@ -820,7 +820,7 @@ class App:
                     return
                 if g and g.get('status')!='generation_unconfirmed':
                     self.summary.set('上一监控尚未明确结束，请查看任务报告；不要重发。');return
-                if messagebox.askyesno('恢复本次生成','请确认原 SunBrowser 当前选中的正式豆包对话就是本商品已发送的对话（不是历史商品、空白页或文案页）。程序只继续观察生成和方案B下载，不复制、不粘贴、不发送。是否恢复？',parent=self.root):
+                if messagebox.askyesno('恢复本次生成','请确认原浏览器 当前选中的正式豆包对话就是本商品已发送的对话（不是历史商品、空白页或文案页）。程序只继续观察生成和方案B下载，不复制、不粘贴、不发送。是否恢复？',parent=self.root):
                     self.start_generation_watch(a,resume=True)
                 return
             if r.get('manual_submission_confirmed') or r.get('return_authorized') or r.get('status') in ('draft_input_dispatched_unverified','send_dispatched_unverified','send_outcome_unverified','send_intent_recorded'):self.return_images();return
@@ -876,7 +876,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.8','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.9','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

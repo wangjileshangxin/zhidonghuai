@@ -22,7 +22,13 @@ def save_browser(root,cfg):
     from task04a import write
     cfg=normalize_browser(cfg)
     if cfg['browser']!='default': resolve_browser(cfg)
-    write(Path(root)/'data'/'task04_browser_settings.json',cfg)
+    data=Path(root)/'data'
+    active=data/'task04_browser_settings.json'
+    if active.exists():
+        previous=load_browser(root)
+        if previous['browser']!=cfg['browser']:
+            write(data/('browser_previous_'+previous['browser']+'.json'),previous)
+    write(active,cfg)
     return cfg
 
 def registry_paths(exe):
@@ -78,3 +84,16 @@ def page_matches(page,cfg,resolved=None):
     # Compare actual running executable, not just a shared Chromium window class.
     actual=page.get('browser_exe')
     return bool(actual and os.path.normcase(os.path.normpath(actual))==os.path.normcase(os.path.normpath(str(resolved))))
+
+def edge_selected(root):
+    return (Path(root)/'data'/'task04_browser_settings.json').is_file() and load_browser(root)['browser']=='edge'
+
+def extension_pin(root):
+    return Path(root)/'data'/('amazon_dom_client_edge.json' if edge_selected(root) else 'amazon_dom_client.json')
+
+def check_edge_pair(root):
+    if edge_selected(root):
+        from amazon_dom_bridge import ID_RE
+        pin=extension_pin(root)
+        if not pin.is_file() or not ID_RE.fullmatch(str(json.loads(pin.read_text(encoding='utf-8')).get('client_id',''))):
+            raise ValueError('请先关闭工作台，运行 pair_zy.bat 单独配对 Edge 扩展。')

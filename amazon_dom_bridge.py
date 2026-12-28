@@ -9,6 +9,7 @@ from pathlib import Path
 from amazon_content import canonical,check_content
 from amazon_dom_bridge_config import PORT,BRIDGE_KEY,EXTENSION_ORIGIN
 from core import write_json
+from task04_browser import extension_pin,check_edge_pair
 
 ID_RE=re.compile(r'[a-f0-9]{32}\Z')
 MAX_BODY=180_000
@@ -17,7 +18,8 @@ class Session:
     def __init__(self,root,url,diagnostics):
         self.root=Path(root);self.url=canonical(url);self.diag=diagnostics
         self.job=secrets.token_hex(16);self.client=None;self.connected=False;self.result=None;self.error=None
-        self.finished=False;self.pin=self.root/'data'/'amazon_dom_client.json'
+        self.finished=False;self.pin=extension_pin(self.root)
+        check_edge_pair(self.root)
         if self.pin.exists():
             old=json.loads(self.pin.read_text(encoding='utf-8'))
             self.client=old.get('client_id')
@@ -123,6 +125,8 @@ def handler(session,port):
                 if not 0<length<=MAX_BODY:raise ValueError('length')
                 body=json.loads(self.rfile.read(length).decode('utf-8'))
             except Exception:self.reply(400,{'error':'invalid request'});return
+            if getattr(session,'edge_only',False) and 'Edg/' not in self.headers.get('User-Agent',''):
+                self.reply(409,{'error':'Edge pairing only'});return
             code,result=session.route(self.path,body);self.reply(code,result)
         def setup(self):
             super().setup();self.connection.settimeout(4)
@@ -144,8 +148,8 @@ def read_from_extension(root,url,diagnostics,timeout=115,connect_timeout=50,port
                 return session.result
             if not session.connected and time.monotonic()-start>=connect_timeout:
                 if diagnostics.get('outdated_extension_observed'):raise RuntimeError('检测到旧版 Amazon 扩展。请在原 SunBrowser 的 chrome://extensions 点击重新加载，确认扩展版本 1.1.0。')
-                if diagnostics.get('different_extension_client_observed'):raise RuntimeError('已收到其他 AdsPower 浏览器环境的扩展消息；请打开此前配对的环境')
-                raise RuntimeError('未连接 Amazon 原文采集扩展。请在指定 SunBrowser 的 chrome://extensions 加载本项目 amazon_dom_extension 文件夹，并保持浏览器运行。')
+                if diagnostics.get('different_extension_client_observed'):raise RuntimeError('已收到其他浏览器环境的扩展消息；请打开此前配对的环境')
+                raise RuntimeError('未连接 Amazon 原文采集扩展。请在指定浏览器的扩展管理页 加载本项目 amazon_dom_extension 文件夹，并保持浏览器运行。')
         phase=diagnostics.get('bridge_phase')
         if phase=='waiting_any_field':
             raise RuntimeError('当前 Amazon 商品页三个指定区域均无可核实的原文，请检查商品页是否已加载或是否存在登录验证。')
@@ -154,7 +158,7 @@ def read_from_extension(root,url,diagnostics,timeout=115,connect_timeout=50,port
         if phase=='ambiguous_sections':
             raise RuntimeError('Amazon 五点描述或产品描述区域不唯一；已停止，未保存错误文案。')
         if phase=='waiting_fields' and (diagnostics.get('dom_counts') or {}).get('title',0)>1:
-            raise RuntimeError('检测到旧版 Amazon 扩展的重复标题限制；请在 SunBrowser 的 chrome://extensions 重新加载智赢 Amazon 原文采集扩展（1.1.0）。')
+            raise RuntimeError('检测到旧版 Amazon 扩展的重复标题限制；请在浏览器的扩展管理页 重新加载智赢 Amazon 原文采集扩展（1.1.0）。')
         if phase=='extension_connected':
             raise RuntimeError('Amazon 扩展已连接，但没有返回商品页读取进度；请检查扩展是否更新并保持目标浏览器打开。')
         raise RuntimeError('Amazon 原文等待超时（阶段：'+str(phase)+'）；请查看对应商品页及最新报告。')

@@ -41,11 +41,19 @@ def main():
         if p: exe.set(p)
     bb=ttk.Button(brow,text='浏览…',command=browse); bb.pack(side='left',padx=(5,0))
     def browser_sync(event=None):
-        if event is not None: exe.set('')
+        if event is not None:
+            import json
+            key=reverse[browser.get()]
+            saved=ROOT/'data'/('browser_previous_'+key+'.json')
+            try:
+                selected=load_browser(ROOT)
+                cached=selected if selected['browser']==key else json.loads(saved.read_text(encoding='utf-8'))
+                exe.set(cached['exe'] if cached['browser']==key else '')
+            except (OSError,ValueError,KeyError,TypeError):exe.set('')
         enabled=reverse[browser.get()]!='default'
         ent.configure(state='normal' if enabled else 'disabled'); bb.configure(state='normal' if enabled else 'disabled')
     bcombo.bind('<<ComboboxSelected>>',browser_sync); browser_sync()
-    ttk.Label(frame,text='同时打开时仅建立主平台的修图任务，不会重复处理。\n保存后，工作台自动使用设置，无需再次选择。\nAdsPower：先打开唯一目标 SunBrowser 环境；留空识别 sunbrowser.exe，识别不到时指定真实内核 EXE。不会直接启动内核。\n本设置不修改文案平台或原有配置。',justify='left',wraplength=400).pack(anchor='w',pady=(0,12))
+    ttk.Label(frame,text='同时打开时仅建立主平台的修图任务，不会重复处理。\n保存后，工作台自动使用设置，无需再次选择。\nAdsPower：先打开唯一目标 SunBrowser 环境；留空识别 sunbrowser.exe，识别不到时指定真实内核 EXE。不会直接启动内核。\nEdge：只打开一个窗口，首次保存后关闭工作台，运行 pair_zy.bat 配对扩展。',justify='left',wraplength=400).pack(anchor='w',pady=(0,12))
     status=tk.StringVar(value='尚未修改设置。')
     def save(open_now=False):
         try:

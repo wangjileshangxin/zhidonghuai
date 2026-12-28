@@ -5,6 +5,7 @@ requires foreground. Strict task/format validation and stability happen here.
 import json,secrets,time
 from pathlib import Path
 from http.server import HTTPServer
+from task04_browser import extension_pin
 from amazon_dom_bridge import handler,ID_RE
 from amazon_dom_bridge_config import PORT
 from fixed_dialogs import chat_id
@@ -17,7 +18,7 @@ class ReplySession:
         self.url=canonical_doubao(url);reply_markers(pid,token);self.pid=pid;self.token=token
         self.clock=clock;self.job=secrets.token_hex(16);self.diag=diag;self.finished=False;self.connected=False
         self.result=None;self.last=None;self.since=None;self.samples=0
-        try:self.client=json.loads((Path(root)/'data'/'amazon_dom_client.json').read_text(encoding='utf-8'))['client_id']
+        try:self.client=json.loads(extension_pin(root).read_text(encoding='utf-8'))['client_id']
         except Exception as e:raise RuntimeError('缺少原扩展配对记录') from e
         if not isinstance(self.client,str) or not ID_RE.fullmatch(self.client):raise ValueError('原扩展配对记录无效')
         self.diag.update(state='waiting_extension',verified=False,samples=0)

@@ -219,7 +219,7 @@ def check(root=ROOT, progress=None):
         out.update(status='browser_not_found',error=str(e)); return out
     out['selected_browser_exe']=str(resolved) if resolved else None
     ads_target=None
-    if browser_cfg['browser']=='adspower':
+    if browser_cfg['browser'] in ('adspower','edge'):
         from task04_ads import select_running_window, running_windows, open_in_running_window
         emit('select_browser',out)
         try:
@@ -242,7 +242,7 @@ def check(root=ROOT, progress=None):
     fixed=role_id(root,'image')
     if fixed:
         try:
-            if primary!='豆包' or ads_target is None:raise ValueError('固定对话模式仅支持豆包 + 已打开的 AdsPower/SunBrowser')
+            if primary!='豆包' or ads_target is None:raise ValueError('固定对话请使用豆包和已打开的 Edge 或 SunBrowser')
             emit('select_fixed_image_conversation',out)
             cid=select_image(root,ads_target)
             from auto_draft import AutoAdapter
