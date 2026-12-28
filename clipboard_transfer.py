@@ -53,9 +53,13 @@ def read_file_clipboard(a):
                 try:name=cb.GetClipboardFormatName(fmt)
                 except Exception:name='format_'+str(fmt)
             formats.append(str(name))
-        owner=cb.GetClipboardOwner()
-        try:pid=a.wp.GetWindowThreadProcessId(owner)[1] if owner else None
-        except Exception:pid=None
+        # Shell OLE can have no owner HWND. PID is diagnostic only here:
+        # sequence, ordered paths and file hashes are verified independently.
+        try:
+            owner=cb.GetClipboardOwner()
+            pid=a.wp.GetWindowThreadProcessId(owner)[1] if owner else None
+        except Exception:
+            pid=None
     finally:cb.CloseClipboard()
     a.guard();after=a.sequence()
     require(after==before,'读取期间剪贴板发生变化。')

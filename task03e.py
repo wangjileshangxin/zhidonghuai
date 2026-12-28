@@ -6,6 +6,13 @@ ROOT=Path(__file__).resolve().parent
 DATA=ROOT/'data'
 
 
+def clipboard_owner(cb):
+    # pywin32 may surface a null HWND as error 0. Unknown never proves ERP ownership.
+    try:return cb.GetClipboardOwner()
+    except Exception as exc:
+        if exc.args[:2]==(0,'GetClipboardOwner'):return None
+        raise
+
 def verified_copy(r):
     return (r.get('status')=='clipboard_file_count_matched'
             and isinstance(r.get('product_id'),str) and re.fullmatch(r'\d{9}',r['product_id']) is not None
@@ -102,18 +109,22 @@ def run(report):
         expected=report['clipboard_file_count']; old=report['clipboard_sequence_final']
         def paths_now():
             if seq()!=old: raise RuntimeError('剪贴板已变化，请重新运行复制流程')
-            for _ in range(20):
-                try: cb.OpenClipboard(); break
-                except Exception: time.sleep(.15)
-            else: raise RuntimeError('剪贴板暂时无法读取')
-            try:
-                if seq()!=old or pid(cb.GetClipboardOwner())!=proc: raise RuntimeError('剪贴板来源已变化')
-                if not cb.IsClipboardFormatAvailable(win32con.CF_HDROP): raise RuntimeError('缺少文件列表格式')
-                paths=cb.GetClipboardData(win32con.CF_HDROP)
-                if not isinstance(paths,(list,tuple)) or len(paths)!=expected: raise RuntimeError('文件数量与报告不符')
-            finally: cb.CloseClipboard()
-            if seq()!=old: raise RuntimeError('剪贴板读取时变化')
-            return paths
+            for attempt in range(20):
+                if attempt:time.sleep(.15)
+                try:cb.OpenClipboard()
+                except Exception:continue
+                try:
+                    if seq()!=old:raise RuntimeError('剪贴板已变化，请重新运行复制流程')
+                    owner=clipboard_owner(cb)
+                    if not owner:continue
+                    if pid(owner)!=proc:raise RuntimeError('剪贴板来源已变化')
+                    if not cb.IsClipboardFormatAvailable(win32con.CF_HDROP):raise RuntimeError('缺少文件列表格式')
+                    paths=cb.GetClipboardData(win32con.CF_HDROP)
+                    if not isinstance(paths,(list,tuple)) or len(paths)!=expected:raise RuntimeError('文件数量与报告不符')
+                finally:cb.CloseClipboard()
+                if seq()!=old:raise RuntimeError('剪贴板读取时变化')
+                return paths
+            raise RuntimeError('未能读取或核实智赢剪贴板来源，未归档。')
         paths=paths_now()
         dest,items=archive(paths,report['product_id'],expected,cfg['output'])
         out.update(status='originals_saved',folder=str(dest),files=items,count=len(items))

@@ -81,3 +81,32 @@ class PacedInput(unittest.TestCase):
         self.a.g.GetForegroundWindow.side_effect=[1,2]
         with self.assertRaises(StageError):press_sequence(self.a,self.u,lambda _:None)
         self.assertEqual(self.events,[(17,0),(17,2)])
+
+class OwnerTests(unittest.TestCase):
+    def setUp(self):
+        self.a=a=Mock()
+        a.sequence.return_value=100
+        a.con.CF_HDROP=15
+        a.cb.EnumClipboardFormats.side_effect=[15,0]
+        a.cb.GetClipboardOwner.side_effect=Exception(0,'GetClipboardOwner','No error message is available')
+        a.cb.GetClipboardData.return_value=('a.png','b.png','c.png')
+    def test_shell_without_window(self):
+        from clipboard_transfer import read_file_clipboard
+        result=read_file_clipboard(self.a)
+        self.assertIsNone(result['owner_pid'])
+        self.assertEqual(result['paths'],self.a.cb.GetClipboardData.return_value)
+        self.a.cb.CloseClipboard.assert_called_once()
+    def test_ownerless_changed_sequence(self):
+        from clipboard_transfer import read_file_clipboard
+        self.a.sequence.side_effect=[100,101]
+        with self.assertRaises(StageError):read_file_clipboard(self.a)
+    def test_ownerless_bad_format(self):
+        from clipboard_transfer import read_file_clipboard
+        self.a.cb.IsClipboardFormatAvailable.return_value=False
+        with self.assertRaises(StageError):read_file_clipboard(self.a)
+        self.a.cb.CloseClipboard.assert_called_once()
+    def test_erp_unknown_owner(self):
+        from task03e import clipboard_owner
+        self.assertIsNone(clipboard_owner(self.a.cb))
+        self.a.cb.GetClipboardOwner.side_effect=Exception(5,'GetClipboardOwner','denied')
+        with self.assertRaises(Exception):clipboard_owner(self.a.cb)

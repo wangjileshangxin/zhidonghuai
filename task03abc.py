@@ -429,7 +429,8 @@ def run(expected_product_id=None):
             except Exception as e:raise ImagesPending('剪贴板暂时被占用') from e
             try:
                 if seq()!=new:raise ImagesPending('剪贴板仍在更新')
-                owner=cb.GetClipboardOwner()
+                from task03e import clipboard_owner
+                owner=clipboard_owner(cb)
                 if owner and pid(owner)!=process:return {'foreign_owner':True}
                 if not owner:raise ImagesPending('等待剪贴板来源')
                 formats=[];count=None;f=0
