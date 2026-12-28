@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# User data and runtime output
+data/
+data.zip
+*.log
+
+# Lock files
+.operation.lock
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+backup*/
+*.zip*
+prompts/
+.gitattributes.local

@@ -1,0 +1,434 @@
+"""One-click draft preparation using the existing authorized Windows UI path.
+No fabricated attachment count; optional guarded one-shot Send; no retries after uncertain input.
+"""
+import argparse, hashlib, sys, time, uuid
+from pathlib import Path
+from core import write_json
+from batch_paste import report_base, persist, marker, read, now
+from prompt_paste import PromptAdapter, request_path
+from prompt_editor import atomic_text
+from image_stage import load_job, JobLock, require
+from task04a import URLS
+ROOT=Path(__file__).resolve().parent
+REPORT='auto_draft_result.json'
+
+def state_path(ctx):return ctx['job']/'auto_draft.json'
+def identity(ctx,r):
+    require((r.get('job_id'),r.get('product_id'),r.get('count'),r.get('platform'))==(ctx['job'].name,ctx['product_id'],ctx['count'],ctx['platform']),'自动草稿记录与本任务不一致。')
+def load_state(ctx):
+    if not state_path(ctx).exists():return None
+    r=read(state_path(ctx));identity(ctx,r);return r
+
+def publish(ctx,r):
+    r={**r,'updated_at':now()};write_json(state_path(ctx),r);write_json(ctx['root']/'data'/REPORT,r);return r
+
+class AutoAdapter(PromptAdapter):
+    def open_fresh(self):
+        # Start a new conversation in the verified existing Doubao tab.
+        from task04_ads import open_in_running_window
+        self.guard()
+        from fixed_dialogs import role_id,select_image
+        fixed=role_id(self.root,'image')
+        if fixed:
+            self.fixed_chat_id=fixed
+            if not self.empty_address():select_image(self.root,self.target)
+            self.require_fixed_idle()
+            self.fresh_page_action='reuse_fixed_conversation'
+            return
+        # If the integrated browser stage already prepared an empty new chat,
+        # retain it rather than reloading the page again before paste.
+        try:
+            self.preflight(timeout=2);self.require_empty();self.fresh_page_action='reused_verified_empty_composer';return
+        except Exception:pass
+        self.guard();open_in_running_window(URLS['豆包'],self.cfg,expected=self.target,force_new=True);self.fresh_page_action='navigated_same_tab'
+    def require_fixed_idle(self):
+        from generation_watch import inspect_frame
+        from attachment_check import empty_composer
+        deadline=time.monotonic()+30
+        self.fixed_idle_diagnostics=[]
+        focused=False;stable=0;last_geometry=None
+        while time.monotonic()<deadline:
+            self.guard();require(self.empty_address(),'固定豆包对话地址变化')
+            pt,visual=self.preflight(timeout=max(.1,deadline-time.monotonic()))
+            require(self.empty_address(),'固定豆包对话地址变化')
+            g=self.last_composer_geometry;rgb=self.last_composer_frame
+            cards=self.cards()
+            empty=empty_composer(rgb,g['placeholder_rect'],g['toolbar_rect'])
+            v=inspect_frame(rgb,1,self.root/'generation_templates')
+            idle=v.get('mic_score',0)>=.90 and v.get('mic_score',0)-v.get('stop_score',0)>=.10 and v.get('state')!='generating'
+            obs={'state':v.get('state'),'mic_score':v.get('mic_score'),'stop_score':v.get('stop_score'),'visible_cards':len(cards),'empty_layout':bool(empty),'focused_once':focused,**visual}
+            self.fixed_idle_diagnostics.append(obs)
+            require(not cards,'固定豆包对话仍有附件草稿，未清除或粘贴')
+            if idle and empty:
+                stable=stable+1 if g==last_geometry else 1;last_geometry=dict(g)
+                if stable>=2:
+                    self.require_empty();require(self.empty_address(),'固定豆包对话地址变化')
+                    return pt,visual
+            else:
+                stable=0;last_geometry=None
+                if idle and not focused:
+                    # The same empty placeholder can appear with a grey border
+                    # when unfocused. Only focus the verified placeholder once;
+                    # never clear/edit text or infer emptiness from the click.
+                    self.guard();require(self.empty_address(),'固定豆包对话地址变化')
+                    self.click(pt);focused=True;obs['focus_recovery_clicked']=True
+            time.sleep(min(.4,max(0,deadline-time.monotonic())))
+        raise RuntimeError('固定豆包对话在30秒内未核实为空白且空闲的输入框；未清除、粘贴或发送，请检查草稿及生成状态')
+    def composer_band(self,pt):
+        """Read a bounded local region immediately above the verified composer."""
+        from PIL import ImageGrab
+        import numpy as np
+        self.guard();self.hit(pt)
+        l,t,r,b=self.g.GetClientRect(self.h)
+        l,t=self.g.ClientToScreen(self.h,(l,t));r,b=self.g.ClientToScreen(self.h,(r,b))
+        x,y=pt;bounds=(max(l,x-125),max(t,y-160),min(r,x+660),min(b,y-12))
+        require(bounds[2]-bounds[0]>=100 and bounds[3]-bounds[1]>=50,'输入框上方区域不可见。')
+        im=ImageGrab.grab(bbox=bounds,all_screens=True).convert('RGB')
+        self.guard();return np.asarray(im).copy()
+    def cards(self):
+        from attachment_check import inspect_attachments
+        from image_stage import require
+        self.guard()
+        g=self.last_composer_geometry;rgb=self.last_composer_frame
+        return inspect_attachments(rgb,g['placeholder_rect'],g['toolbar_rect'])
+    def verify_preview(self,count):
+        from attachment_check import upload_evidence
+        evidence=upload_evidence(self.last_composer_frame,self.cards(),count)
+        require(evidence['upload_ui_clear'],'当前输入框附件数量不符、仍在上传或状态不明，停止提示词粘贴。')
+        return evidence
+    def require_empty(self):
+        from attachment_check import empty_composer
+        g=self.last_composer_geometry
+        require(empty_composer(self.last_composer_frame,g['placeholder_rect'],g['toolbar_rect']) and not self.cards(),'当前豆包输入框未核实为空白新草稿，未粘贴图片。')
+    def prepare_image_clipboard(self,ctx,paths):
+        from clipboard_transfer import prepare
+        return prepare(self,ctx,paths)
+    def focus_for_paste(self,pt):
+        from composer_focus import focus_input
+        return focus_input(self,pt)
+    def paste(self):
+        from native_paste import dispatch
+        evidence=dispatch(self)
+        if not hasattr(self,'paste_events'):self.paste_events=[]
+        self.paste_events.append(evidence)
+    def set_bitmap(self,payload):
+        # CF_DIB is an actual single image on the Windows clipboard (not a file path).
+        self.guard()
+        g,cb,con=self.g,self.cb,self.con
+        h=g.CreateWindowEx(0,'STATIC','ZYing single image clipboard',0,0,0,0,0,0,0,self.wa.GetModuleHandle(None),None)
+        try:
+            deadline=time.monotonic()+5
+            while True:
+                self.guard()
+                try:cb.OpenClipboard(h);break
+                except Exception:
+                    if time.monotonic()>=deadline:raise RuntimeError('剪贴板占用，未粘贴图片。')
+                    time.sleep(.1)
+            try:
+                cb.EmptyClipboard()
+                # PNG and DIB are alternate encodings of the SAME image, not two files.
+                png=png_from_dib(payload);png_id=cb.RegisterClipboardFormat('PNG')
+                cb.SetClipboardData(png_id,png);cb.SetClipboardData(con.CF_DIB,payload)
+                require(bytes(cb.GetClipboardData(png_id))==png,'PNG 剪贴板写入核对失败。')
+                require(bytes(cb.GetClipboardData(con.CF_DIB))==payload,'位图剪贴板写入核对失败。')
+            finally:cb.CloseClipboard()
+        finally:g.DestroyWindow(h)
+        return self.sequence()
+    def verify_bitmap(self,payload,seq):
+        self.guard();require(self.sequence()==seq,'图片剪贴板已变化。')
+        self.cb.OpenClipboard()
+        try:require(bytes(self.cb.GetClipboardData(self.con.CF_DIB))==payload,'剪贴板位图不是本批图片。')
+        finally:self.cb.CloseClipboard()
+        require(self.sequence()==seq,'图片剪贴板已变化。')
+    def wait_for_prompt(self,count,timeout=25,upload_timeout=120):
+        # Two distinct budgets: wait for the first visible thumbnail, then
+        # allow the batch to finish its upload. No fixed delay if already ready.
+        from attachment_check import upload_evidence,empty_composer
+        start=time.monotonic();deadline=start+timeout;seen=False
+        last=None;last_cards=None;clear_since=None;clear_streak=0
+        self.attachment_observations=[];self.attachment_focus_events=[]
+        while time.monotonic()<deadline:
+            require(self.select(self.cfg)==self.target,'目标浏览器身份变化，未继续粘贴。')
+            if self.g.GetForegroundWindow()!=self.h or self.g.IsIconic(self.h):
+                require(len(self.attachment_focus_events)<2,'附件检查前焦点恢复次数已达上限。')
+                from task04_focus import bring_browser
+                event={};self.attachment_focus_events.append(event)
+                try:
+                    fg=self.g.GetForegroundWindow();event.update(foreground_class=self.g.GetClassName(fg),foreground_pid=self.wp.GetWindowThreadProcessId(fg)[1])
+                except Exception:pass
+                require(bring_browser(self.target,event),'无法恢复原浏览器前台。')
+                last=None;last_cards=None;clear_since=None;clear_streak=0
+            try:
+                pt,vis=self.preflight(timeout=max(.1,min(3,deadline-time.monotonic())))
+                cards=self.cards()
+                g=self.last_composer_geometry;frame=self.last_composer_frame
+                ev=upload_evidence(frame,cards,count)
+                if cards and not seen:
+                    seen=True
+                    # First card may appear near the initial deadline. Extend
+                    # once, never indefinitely; subsequent errors do not reset it.
+                    deadline=max(deadline,time.monotonic()+upload_timeout)
+                is_empty=not cards and empty_composer(frame,g['placeholder_rect'],g['toolbar_rect'])
+                self.attachment_observations.append({**ev,'placeholder_score':vis.get('placeholder_score'),'empty_layout':is_empty,
+                    'elapsed_seconds':round(time.monotonic()-start,2),
+                    'remaining_seconds':round(max(0,deadline-time.monotonic()),2)})
+                if ev['upload_ui_clear']:
+                    l,t=cards[0][:2];r=max(x+w for x,y,w,h in cards);b=max(y+h for x,y,w,h in cards)
+                    crop=frame[t:b,l:r].copy()
+                    steady=last_cards==cards and last is not None and last.shape==crop.shape and band_change(last,crop)<=.012
+                    if not steady:clear_since=time.monotonic();clear_streak=1
+                    else:clear_streak+=1
+                    last=crop;last_cards=cards
+                    if clear_streak>=3 and time.monotonic()-clear_since>=1.0 and time.monotonic()<deadline:
+                        return pt,{**vis,**ev,'stable_observations':clear_streak,'stable_clear_seconds':round(time.monotonic()-clear_since,2)}
+                else:last=None;last_cards=None;clear_since=None;clear_streak=0
+            except Exception as e:
+                self.attachment_observations.append({'error':str(e)[:180],'elapsed_seconds':round(time.monotonic()-start,2)})
+                last=None;last_cards=None;clear_since=None;clear_streak=0
+            time.sleep(min(.45,max(0,deadline-time.monotonic())))
+        if seen:
+            raise RuntimeError('已出现缩略图，但上传状态或数量在等待预算内未稳定核实；不粘贴提示词、不发送、不重复粘贴。')
+        raise RuntimeError('等待图片出现超时；保留原图片剪贴板，不粘贴提示词、不发送、不重复粘贴。')
+
+def png_from_dib(payload):
+    from PIL import Image
+    from io import BytesIO
+    import struct
+    data=b'BM'+struct.pack('<IHHI',len(payload)+14,0,0,54)+payload
+    with Image.open(BytesIO(data)) as im:
+        out=BytesIO();im.save(out,format='PNG');return out.getvalue()
+
+def single_bitmap(paths):
+    """Opaque one-image batches use decoded RGB DIB. Transparent originals keep CF_HDROP."""
+    if len(paths)!=1:return None
+    from PIL import Image,ImageOps
+    from io import BytesIO
+    with Image.open(paths[0]) as original:
+        im=ImageOps.exif_transpose(original)
+        if ('A' in im.getbands() and im.getchannel('A').getextrema()[0]<255) or 'transparency' in im.info:return None
+        out=BytesIO();im.convert('RGB').save(out,format='BMP')
+    data=out.getvalue();require(data[:2]==b'BM' and len(data)>54,'无法生成单张图片位图。')
+    return data[14:]
+
+def band_change(before,after):
+    import numpy as np
+    require(before.shape==after.shape and len(before.shape)==3,'输入区域尺寸变化。')
+    return float((np.max(np.abs(before.astype('int16')-after.astype('int16')),axis=2)>25).mean())
+
+def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_factory=None):
+    ctx=load_job(Path(root));require(ctx['job'].name==job,'当前商品任务已改变。')
+    with JobLock(ctx):
+        old=load_state(ctx)
+        if old is not None or marker(ctx).exists():
+            # Never act again for an existing or uncertain batch. Old reports stay intact.
+            out={**(old or report_base(ctx,uid)),'status':'existing_attempt_no_repeat','run_id':uid,'error':'该任务已存在粘贴记录，未重复上传；请保留原对话。','finished_at':now()}
+            write_json(ctx['root']/'data'/REPORT,out);return out
+        r={**report_base(ctx,uid),'version':'V0.28B','stage':'auto_draft','phase':'new_chat','expected_attachment_count':ctx['count'],'attachment_count_verified':False,'prompt_verified':False,'generation_submitted':False,'generation_submitted_by_program':False,'return_authorized':False}
+        armed=False
+        try:
+            require(ctx['platform']=='豆包','自动草稿目前仅支持豆包 + AdsPower。')
+            # Use the immutable snapshot already prepared from saved image_prompt.txt;
+            # it already includes the batch size, do not append it twice.
+            text=ctx['prompt'];sha=hashlib.sha256(text.encode('utf-8')).hexdigest()
+            require(sha==ctx['prompt_sha256'],'提示词快照校验失败。')
+            paths=[ctx['job']/'input'/f['filename'] for f in ctx['files']]
+            from fixed_dialogs import role_id
+            fixed=role_id(ctx['root'],'image')
+            require(fixed==ctx.get('fixed_chat_id'),'固定对话设置已改变；请重新准备修图任务，不使用旧提示词')
+            if fixed:r.update(fixed_chat_id=fixed,image_turn_token=ctx['image_turn_token'])
+            a=adapter_factory(ctx['root']);a.open_fresh();pt,visual=a.preflight()
+            if isinstance(a.target,dict):r['browser_target']=dict(a.target)
+            r.update(phase='image_clipboard',visual=visual);write_json(ctx['root']/'data'/REPORT,r)
+            # Keep the real ERP file-copy clipboard if it still identifies
+            # these exact images; otherwise use the Shell's native IDataObject.
+            # Single-image jobs no longer change the file clipboard into a bitmap.
+            try:a.require_empty()
+            except Exception:
+                if not fixed:raise
+                pt,visual=a.require_fixed_idle()
+            clip=a.prepare_image_clipboard(ctx,paths)
+            require(clip['source'] in ('zhiying_original_ole','windows_shell_ole') and len(clip['paths'])==ctx['count'] and 'CF_HDROP' in clip['formats'],'图片文件剪贴板未通过检查。')
+            seq=clip['sequence'];verify=lambda:a.verify_clipboard(clip['paths'],seq)
+            r.update(clipboard_count=len(paths),clipboard_format='CF_HDROP',clipboard_formats=clip['formats'],clipboard_source=clip['source'],clipboard_sequence=seq,clipboard_owner_pid=clip.get('owner_pid'),original_clipboard_reason=clip.get('original_clipboard_reason',''))
+            action=getattr(a,'fresh_page_action',None)
+            if isinstance(action,str):r['fresh_page_action']=action
+            verify();require(a.empty_address(),'豆包新对话地址变化，未粘贴图片。')
+            # UIA or a visible caret — a foreground browser HWND alone is not
+            # proof of the text field's focus. No key dispatch if the proof fails.
+            focus=a.focus_for_paste(pt);verify()
+            r.update(status='image_paste_intent',phase='image_paste',visual=visual,image_upload_possible=True)
+            if isinstance(focus,dict):r['image_focus_proof']=focus
+            r=publish(ctx,r);persist(ctx,r,True);armed=True
+            verify();a.paste()
+            r.update(status='image_paste_dispatched',paste_dispatched=True,phase='wait_composer_after_images');r=publish(ctx,r);persist(ctx,r,True)
+            pt,visual=a.wait_for_prompt(ctx['count']);r['post_image_visual']=visual
+            require(visual.get('attachment_preview_verified') is True and visual.get('visible_thumbnail_count')==ctx['count'] and visual.get('upload_ui_clear') is True,'未核实全部图片缩略图及上传进度消失，保留图片剪贴板，不粘贴提示词。')
+            # The count is visible UI evidence only, not proof of server upload.
+            p=request_path(ctx,sha)
+            if p.exists():require(p.read_bytes()==text.encode('utf-8'),'提示词快照变化。')
+            else:atomic_text(p,text)
+            if fixed:
+                from doubao_draft_bridge import plain_image_prompt
+                text=plain_image_prompt(text)
+                r['pasted_text_sha256']=hashlib.sha256(text.encode('utf8')).hexdigest()
+            pt,visual=a.preflight(timeout=4);a.verify_preview(ctx['count']);seq=a.set_text(text);a.verify_text(text,seq);pt,visual=a.preflight(timeout=4);a.verify_preview(ctx['count']);a.verify_text(text,seq);require(a.empty_address(),'豆包新对话地址变化。')
+            focus=a.focus_for_paste(pt);a.verify_text(text,seq)
+            r.update(status='prompt_paste_intent',phase='prompt_paste',prompt_paste_intent=True,prompt_copied=True,prompt_source='saved_job_snapshot',copied_prompt_sha256=sha,copied_prompt_file=p.name,prompt_paste_status='intent_recorded',visual=visual)
+            if isinstance(focus,dict):r['prompt_focus_proof']=focus
+            r=publish(ctx,r);persist(ctx,r,True);a.verify_text(text,seq);a.paste()
+            r.update(status='draft_input_dispatched_unverified',phase='await_send',prompt_paste_dispatched=True,prompt_paste_status='prompt_paste_dispatched_unverified',finished_at=now())
+            # Save the existing draft before the separate Send check. Never retry an
+            # attempted click, even when its outcome cannot be verified.
+            if auto_send:
+                r=attempt_send(ctx,r,a,send_factory)
+
+        except Exception as e:
+            r.update(status='auto_draft_outcome_unverified' if armed else 'stopped_before_paste',error=str(e)[:400],finished_at=now())
+        if 'a' in locals():
+            for key in ('fixed_idle_diagnostics','attachment_observations','attachment_focus_events','paste_events','focus_proofs'):
+                value=getattr(a,key,None)
+                if isinstance(value,list):r[key]=value
+        if 'a' in locals() and 'error' in r and hasattr(a,'focus_probe'):
+            try:
+                a.focus_probe.save(ctx['root']/'data'/'paste_focus_preview.png');r['focus_diagnostic_preview']='paste_focus_preview.png'
+            except Exception:pass
+        if armed and not r.get('prompt_paste_intent') and 'a' in locals():
+            # Save only input-box area from the last observed frame for diagnosis.
+            try:
+                from PIL import Image
+                g=a.last_composer_geometry;f=a.last_composer_frame;x,y,w,h=g['toolbar_rect'];_,py,_,_=g['placeholder_rect'];scale=w/328
+                crop=f[max(0,py-round(225*scale)):min(f.shape[0],y+h+4),max(0,x-round(20*scale)):min(f.shape[1],x+round(1050*scale))]
+                Image.fromarray(crop).save(ctx['root']/'data'/'attachment_preview.png');r['diagnostic_preview']='attachment_preview.png'
+            except Exception:pass
+        if armed:
+            r=publish(ctx,r);persist(ctx,r,True)
+        else:write_json(ctx['root']/'data'/REPORT,r)
+        return r
+
+def attempt_send(ctx,r,a,send_factory=None):
+    from auto_send import SendCheck
+    checker=(send_factory or SendCheck)(a)
+    checker.image_turn_token=ctx.get('image_turn_token')
+    if not send_factory and ctx.get('fixed_chat_id') and ctx.get('prompt'):
+        checker.expected_draft=ctx['prompt']
+    r.update(phase='wait_send_ready',auto_send_requested=True,send_dispatched=False,send_intent=False)
+    r.pop('send_error',None);r.pop('finished_at',None)
+    for k in ('send_failed_gate','send_last_diagnostic','send_preview_file'):r.pop(k,None)
+    r=publish(ctx,r);persist(ctx,r,True)
+    try:
+        ready=checker.wait_ready(ctx['count'])
+    except Exception as e:
+        r.update(status='draft_input_dispatched_unverified',phase='send_not_ready',send_error=str(e)[:400],finished_at=now())
+    else:
+        r.update(status='send_intent_recorded',phase='send',send_intent=True,send_visual_evidence=ready[2],send_intent_at=now())
+        r=publish(ctx,r);persist(ctx,r,True)
+        try:checker.dispatch(ctx['count'],ready)
+        except Exception as e:
+            r.update(status='send_outcome_unverified',phase='send_outcome_unverified',send_error=str(e)[:400],finished_at=now())
+        else:
+            r.update(status='send_dispatched_unverified',phase='await_generation',send_dispatched=True,send_dispatched_at=now(),finished_at=now())
+    # Attach only a composer preview from the last trusted frame on an
+    # unclicked failure. A stale file from another run is never referenced.
+    if r.get('phase')=='send_not_ready':
+        detail=getattr(checker,'last_diagnostic',None)
+        if isinstance(detail,dict) and detail:r['send_failed_gate']=detail.get('gate');r['send_last_diagnostic']=detail
+        preview=getattr(checker,'last_preview',None)
+        try:
+            import numpy as np
+            from PIL import Image
+            if isinstance(preview,np.ndarray) and preview.size and preview.ndim==3:
+                name='send_preview_'+hashlib.sha256(str(r['run_id']).encode('utf-8')).hexdigest()[:16]+'.png'
+                Image.fromarray(preview).save(ctx['root']/'data'/name);r['send_preview_file']=name
+        except Exception:pass
+    r['send_scroll_events']=getattr(checker,'scroll_events',[]) if isinstance(getattr(checker,'scroll_events',None),list) else []
+    r['send_focus_events']=getattr(checker,'focus_events',[]) if isinstance(getattr(checker,'focus_events',None),list) else []
+    r['send_observations']=getattr(checker,'observations',[]) if isinstance(getattr(checker,'observations',None),list) else []
+    return r
+
+def can_resume_send(r):
+    return bool(r and r.get('status')=='draft_input_dispatched_unverified' and r.get('phase')=='send_not_ready' and r.get('prompt_paste_dispatched') is True and r.get('send_intent') is False and r.get('send_dispatched') is False and not any(r.get(k) for k in ('generation_submitted','generation_submitted_by_program','remote_submitted','return_authorized','manual_submission_confirmed')))
+
+def resume_target(ctx,r):
+    t=r.get('browser_target')
+    if t is None:
+        # V0.16 did not store its target in the draft. Require matching job in
+        # the completed integrated report and its associated browser report.
+        w=read(ctx['root']/'data'/'workflow_integrated_result.json')
+        from pathlib import PureWindowsPath
+        require(w.get('product_id')==ctx['product_id'] and w.get('count')==ctx['count'] and w.get('status')=='local_workflow_complete' and PureWindowsPath(w.get('steps',{}).get('prepare',{}).get('job_folder','')).name==ctx['job'].name,'旧报告与当前修图任务不一致。')
+        b=read(ctx['root']/'data'/'task04b86_result.json')
+        require(b.get('product_id')==ctx['product_id'] and b.get('count')==ctx['count'] and b.get('platform')=='豆包' and b.get('foreground_verified') is True and b.get('finished_at','')<=r.get('started_at','') and b.get('started_at','')>=w.get('started_at',''),'旧浏览器报告不是本次任务。')
+        t=b.get('ads_target')
+    require(isinstance(t,dict) and type(t.get('hwnd')) is int and t['hwnd']>0 and type(t.get('pid')) is int and t['pid']>0 and isinstance(t.get('browser_exe'),str) and bool(t['browser_exe']),'缺少原浏览器身份记录。')
+    return {k:t[k] for k in ('hwnd','pid','browser_exe')}
+
+def possible_external(old):
+    ready=False
+    for row in old.get('send_observations',[]):
+        if row.get('visible_thumbnail_count')==old.get('count') and row.get('send_score',0)>.9:ready=True
+        if ready and row.get('gate')=='send_button_not_matched':return True
+    return False
+
+def external_result(ctx,target,old):
+    from generation_watch import Observer,exact_result_sample
+    cid=ctx['fixed_chat_id']
+    ob=Observer(ctx['root'],expected=target)
+    ob.conversation_id=cid;ob.image_turn_token=ctx['image_turn_token']
+    evidence=[]
+    for i in range(2):
+        actual,v=ob.observe(ctx['count'])
+        require(actual==cid,'核验时修图对话改变')
+        if not exact_result_sample(v):
+            require(not evidence and not possible_external(old),
+                    '发送按钮已消失，可能已手动发送。请保持本批图片和完整图号可见，再继续。未重新发送。')
+            return None
+        evidence.append(v['turn_proof'])
+        if not i:time.sleep(.4)
+    return evidence
+
+def resume_send(root,job,uid,adapter_factory=AutoAdapter,send_factory=None):
+    """Explicit recovery of a visible, operator-selected original draft only."""
+    ctx=load_job(Path(root));require(ctx['job'].name==job,'当前商品任务已改变。')
+    with JobLock(ctx):
+        old=load_state(ctx);require(can_resume_send(old),'当前任务没有明确的未发送记录，禁止重发。')
+        m=read(marker(ctx));identity(ctx,m);require(can_resume_send(m) and m.get('run_id')==old.get('run_id'),'发送记录不一致，禁止重发。')
+        from draft_flow import snapshot
+        text,sha=snapshot(ctx,m);require(sha==ctx['prompt_sha256'],'提示词快照与任务不一致。')
+        target=resume_target(ctx,old)
+        a=adapter_factory(ctx['root'],expected=target)
+        if old.get('fixed_chat_id'):
+            require(old.get('fixed_chat_id')==ctx.get('fixed_chat_id') and old.get('image_turn_token')==ctx.get('image_turn_token'),'固定修图恢复任务不一致')
+            a.fixed_chat_id=old['fixed_chat_id']
+            if not a.empty_address():
+                from fixed_dialogs import select_image
+                select_image(ctx['root'],target)
+            require(a.empty_address(),'未核实原固定修图对话，不会新建对话或重复粘贴')
+        r={**old,'version':'V0.28B','run_id':uid,'resume_from_run_id':old['run_id'],'browser_target':target,'operator_selected_original_draft':True,'resumed_at':now()}
+        if old.get('fixed_chat_id') and send_factory is None:
+            proofs=external_result(ctx,target,old)
+            if proofs:
+                r.update(status='send_dispatched_unverified',phase='await_generation',
+                         send_dispatched=True,send_intent=False,send_origin='external_result_verified',
+                         program_clicked_send=False,external_turn_checks=proofs,finished_at=now())
+                r.pop('send_error',None)
+                r=publish(ctx,r);persist(ctx,r,True);return r
+        r=attempt_send(ctx,r,a,send_factory)
+        r=publish(ctx,r);persist(ctx,r,True);return r
+
+def authorize_return(ctx,automatic=False):
+    """Batch selection or verified automatic download authorizes return, not evidence of Send."""
+    with JobLock(ctx):
+        r=load_state(ctx);require(r and r.get('status') in ('draft_input_dispatched_unverified','send_dispatched_unverified','send_outcome_unverified','send_intent_recorded') and r.get('prompt_paste_dispatched') is True,'没有本批自动草稿记录。')
+        if automatic:
+            # Re-check the persisted batch under the job lock before authorizing.
+            from return_handoff import automatic_paths
+            automatic_paths(ctx)
+        r.update(return_authorized=True,return_authorized_at=now(),return_authorized_by='verified_automatic_download' if automatic else 'operator_selects_current_generated_batch')
+        return publish(ctx,r)
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--job',required=True);p.add_argument('--run-id',required=True);p.add_argument('--auto-send',action='store_true');p.add_argument('--resume-send',action='store_true');a=p.parse_args()
+    try:r=resume_send(ROOT,a.job,a.run_id) if a.resume_send else execute(ROOT,a.job,a.run_id,auto_send=a.auto_send);return 0 if r['status'] in ('draft_input_dispatched_unverified','send_dispatched_unverified') else 2
+    except Exception as e:
+        write_json(ROOT/'data'/REPORT,{'version':'V0.28B','run_id':a.run_id,'job_id':a.job,'status':'worker_outcome_unverified','error':str(e)[:400],'generation_submitted':False,'finished_at':now()});return 2
+if __name__=='__main__':sys.exit(main())

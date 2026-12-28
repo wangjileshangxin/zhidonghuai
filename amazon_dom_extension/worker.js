@@ -1,0 +1,377 @@
+/* Read-only, exact product DOM or exact Doubao current draft; no send, account or ERP actions. */
+importScripts('bridge_config.js');
+importScripts('images.js');
+const ENDPOINT='http://127.0.0.1:18761';
+const ALARM='zhiying-amazon-poll';
+const STATE='amazon_dom_active';
+let busy=false, nextPoll=0;
+
+function canonical(raw) {
+  try {
+    const u=new URL(raw);
+    if(u.protocol!=='https:' || !AMAZON_HOSTS.includes(u.hostname) || u.username || u.password || u.port) return null;
+    const m=u.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i);
+    return m ? 'https://'+u.hostname.replace(/^www\./,'')+'/dp/'+m[1].toUpperCase() : null;
+  } catch {return null;}
+}
+
+// Executes only in top frame of a verified target product tab.
+// No HTML capture, script injection from the backend, or page mutation.
+function extractAmazonDOM() {
+  const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
+  const lines=s=>String(s||'').replace(/\r\n?/g,'\n').split('\n').map(clean).filter(Boolean).join('\n');
+  function visible(e) {
+    if(!e || !e.isConnected) return false;
+    for(let p=e;p && p.nodeType===1;p=p.parentElement) {
+      const css=getComputedStyle(p);
+      if(p.hidden || p.getAttribute('aria-hidden')==='true' || css.display==='none' || css.visibility==='hidden') return false;
+    }
+    return e.getClientRects().length>0;
+  }
+  const titleNodes=[...document.querySelectorAll('#productTitle')];
+  const bulletNodes=[...document.querySelectorAll('#feature-bullets')];
+  const descNodes=[...document.querySelectorAll('#productDescription')];
+  const rawCounts={title:titleNodes.length,bullets:bulletNodes.length,description:descNodes.length};
+  // Work only within the three requested IDs on the verified ASIN.
+  // Duplicate responsive or sticky copies must not stop unrelated fields.
+  const candidates=titleNodes.filter(visible).map(node=>({node,text:clean(node.innerText)})).filter(x=>x.text);
+  const main=candidates.filter(x=>x.node.closest('h1#title, #titleSection, #title_feature_div'));
+  const pool=main.length?main:candidates;
+  const unique=[...new Set(pool.map(x=>x.text))];
+  const title=unique.length===1?unique[0]:'';
+  const titleStrategy=unique.length>1?'ambiguous_omitted':!title?'missing':
+    main.length?'main_product_heading':pool.length>1?'identical_visible_titles':'unique_visible_title';
+  // Do not accept a login/challenge page even when its URL retains an ASIN.
+  if([...document.querySelectorAll('#captchacharacters, #authportal-main-section, form[action*="validateCaptcha"]')].some(visible)
+     || /robot check|captcha|amazon sign.in/i.test(document.title||'')) {
+    return {url:location.href,ready_state:document.readyState,status:'blocked_page',raw_counts:rawCounts};
+  }
+  function readBullets(area) {
+    // Only list rows in the user's highlighted #feature-bullets region.
+    let lists=[...area.querySelectorAll(':scope > ul')].filter(visible);
+    if(!lists.length) lists=[...area.querySelectorAll('ul')].filter(x=>visible(x)&&!x.parentElement.closest('ul'));
+    const result=[];
+    for(const list of lists) {
+      const rows=[];
+      for(const li of list.querySelectorAll(':scope > li')) {
+        if(!visible(li)) continue;
+        const span=li.querySelector(':scope > span.a-list-item');
+        const text=clean((span&&visible(span)?span:li).innerText);
+        if(text && !/^(see more|show more|about this item|make sure this fits by entering your model number\.)$/i.test(text)) rows.push(text);
+      }
+      if(rows.length) result.push(rows);
+    }
+    return result;
+  }
+  const bulletChoices=[...new Set(bulletNodes.filter(visible).flatMap(readBullets).map(x=>JSON.stringify(x)))];
+  const bullets=bulletChoices.length===1?JSON.parse(bulletChoices[0]):[];
+  const descriptions=[...new Set(descNodes.filter(visible).map(n=>lines(n.innerText)).filter(Boolean))];
+  const description=descriptions.length===1?descriptions[0]:'';
+  const counts={title:Number(Boolean(title)),bullets:Number(bullets.length>0),description:Number(Boolean(description))};
+  const fieldStatus={title:titleStrategy,bullets:bulletChoices.length>1?'ambiguous_omitted':bullets.length?'verified':'missing',
+    description:descriptions.length>1?'ambiguous_omitted':description?'verified':'missing'};
+  const available=counts.title+counts.bullets+counts.description;
+  const base={url:location.href,ready_state:document.readyState,counts,raw_counts:rawCounts,
+    visible_title_count:candidates.length,main_title_count:main.length,title_strategy:titleStrategy,
+    field_status:fieldStatus,available_sections:available};
+  return {...base,status:available?'extracted':'waiting_any_field',source:{title,bullets,description}};
+}
+async function clientId() {
+  const {amazon_bridge_client:id}=await chrome.storage.local.get('amazon_bridge_client');
+  if(typeof id==='string' && /^[a-f0-9]{32}$/.test(id)) return id;
+  const next=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+  await chrome.storage.local.set({amazon_bridge_client:next});return next;
+}
+async function post(path,body) {
+  const r=await fetch(ENDPOINT+path,{method:'POST',headers:{'Content-Type':'application/json','X-ZYing-Bridge-Key':BRIDGE_KEY},body:JSON.stringify(body),cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(3500)});
+  if(!r.ok) throw Error('bridge HTTP '+r.status);
+  return r.json();
+}
+async function setState(s) {await chrome.storage.session.set({[STATE]:s});}
+async function findTab(url) {
+  const matches=(await chrome.tabs.query({url:AMAZON_HOSTS.map(h=>'https://'+h+'/*')}))
+    .filter(t=>canonical(t.url)===url || canonical(t.pendingUrl)===url);
+  matches.sort((a,b)=>Number(b.active)-Number(a.active)||(b.lastAccessed||0)-(a.lastAccessed||0)||a.id-b.id);
+  return matches[0]||null;
+}
+async function bounded(request,ms,label){
+  let timer;
+  try{return await Promise.race([request,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),ms)})])}
+  finally{clearTimeout(timer)}
+}
+async function processJob(client,job) {
+  const url=canonical(job.url);
+  if(!url || url!==job.url || !/^[a-f0-9]{32}$/.test(job.job_id)) return;
+  let s=(await chrome.storage.session.get(STATE))[STATE];
+  if(!s || s.job_id!==job.job_id) {
+    s={job_id:job.job_id,tab_id:null,owned:false,opening:false,started:Date.now(),previous:null,stable_at:0};
+    await setState(s);
+  }
+  const report=async(status,extra={})=>post('/progress',{client_id:client,job_id:job.job_id,status,...extra});
+  const send=async(status,extra={})=>post('/result',{client_id:client,job_id:job.job_id,status,...extra});
+  let tab;
+  if(s.tab_id!==null) {
+    try {tab=await chrome.tabs.get(s.tab_id);} catch {await send('error',{error:'本次目标 Amazon 标签已关闭，未重新打开'});return;}
+  } else {
+    tab=await findTab(url);
+    if(!tab) {
+      if(s.opening) {
+        if(Date.now()-(s.openedAt||s.started)<12000){await report('waiting_created_tab');return;}
+        await send('error',{error:'Amazon 创建标签后未找到目标，未重复开页，请检查原浏览器环境'});return;
+      }
+      s.openedAt=Date.now();
+      s.opening=true;await setState(s);
+      tab=await bounded(chrome.tabs.create({url,active:false}),10000,'创建标签超时，未重复开页');s.owned=true;
+    }
+    s.tab_id=tab.id;await setState(s);
+  }
+  if(tab.discarded && s.owned && !s.woke && !tab.active && canonical(tab.url)===url && !tab.pendingUrl){
+    s.woke=true;s.previous=null;await setState(s);
+    await bounded(chrome.tabs.reload(tab.id),5000,'后台商品页恢复超时');
+    await report('waiting_navigation');return;
+  }
+  if(tab.pendingUrl && canonical(tab.pendingUrl)!==url){await send('error',{error:'Amazon 正在离开本次商品，未采集'});return;}
+  if(canonical(tab.url)!==url) {
+    if(canonical(tab.pendingUrl)===url || ((tab.status==='loading'||s.owned)&&Date.now()-s.started<30000)) {await report('waiting_navigation');return;}
+    await send('error',{error:'Amazon 标签已跳转到其他商品、登录或验证页，未采集'});return;
+  }
+  // Existing target tab stays exactly as it was; new tabs open inactive.
+  // The user's ERP/other tabs are never focused or selected by source collection.
+  let data;
+  try {
+    const records=await bounded(chrome.scripting.executeScript({target:{tabId:s.tab_id,frameIds:[0]},func:extractAmazonDOM}),6500,'Amazon DOM 读取超时');
+    if(records.length!==1 || records[0].frameId!==0) throw Error('主文档不唯一');
+    data=records[0].result;
+  } catch(e) {
+    s.previous=null;s.readFailures=(s.readFailures||0)+1;await setState(s);
+    if(s.readFailures>=3){await send('error',{error:'Amazon 连续三次无法读取页面，请检查标签是否休眠或访问权限'});return;}
+    await report('waiting_dom',{detail:String(e).slice(0,180)});return;}
+  s.readFailures=0;
+  if(!data || canonical(data.url)!==url) {await send('error',{error:'DOM 返回网址与本次 ASIN 不符'});return;}
+  const evidence={counts:data.counts,raw_counts:data.raw_counts,visible_title_count:data.visible_title_count,
+    main_title_count:data.main_title_count,title_strategy:data.title_strategy,field_status:data.field_status,
+    available_sections:data.available_sections,background_only:true};
+  if(data.status==='blocked_page') {
+    await report('blocked_page',evidence);
+    await send('error',{error:'Amazon 商品页出现登录或验证，请正常人工完成后再试。'});return;
+  }
+  if(data.status!=='extracted' || data.ready_state==='loading') {
+    s.previous=null;await setState(s);
+    await report(data.status==='extracted'?'waiting_page_load':data.status||'waiting_any_field',evidence);return;
+  }
+  const sig=JSON.stringify(data.source);
+  if(s.previous!==sig) {s.previous=sig;s.stable_at=Date.now();await setState(s);}
+  // Full source: two matching reads. Partial source: six stable seconds
+  // allow delayed sections to appear, then archive whatever is verified.
+  // No compulsory title, bullets, or description; zero fields never pass.
+  const available=data.available_sections;
+  const missing=available<3;
+  if(Date.now()-s.stable_at<(missing?6000:1000)) {
+    await report(missing?'waiting_optional_sections':'waiting_stable',{...evidence,bullet_count:data.source.bullets.length});return;
+  }
+  const current=await chrome.tabs.get(s.tab_id);
+  if(current.discarded|| (current.pendingUrl&&canonical(current.pendingUrl)!==url)||canonical(current.url)!==url) {await send('error',{error:'采集结束时目标 ASIN 已变化'});return;}
+  const ack=await send('ok',{url:data.url,...evidence,source:data.source,tab_reused:!s.owned});
+  // Never close a pre-existing tab. Close only the exact tab created for
+  // this successfully acknowledged task; leave failed pages for inspection.
+  if(ack.accepted && s.owned) {
+    try {const t=await chrome.tabs.get(s.tab_id);if(!t.active&&!t.pinned&&!t.pendingUrl&&canonical(t.url)===url) await chrome.tabs.remove(s.tab_id);}catch{}
+  }
+  await chrome.storage.session.remove(STATE);
+}
+function canonicalDoubao(raw) {
+  try {
+    const u=new URL(raw);
+    if(u.protocol!=='https:' || !['doubao.com','www.doubao.com'].includes(u.hostname) ||
+       u.username || u.password || u.port || u.search || u.hash) return null;
+    const m=u.pathname.match(/^\/chat\/([0-9]{8,30})\/?$/);
+    if(m)return 'https://doubao.com/chat/'+m[1];
+    if(u.pathname==='/chat'||u.pathname==='/chat/')return 'https://doubao.com/chat/';
+  }catch{}
+  return null;
+}
+// Never read body text, messages, history, or the clipboard.
+// A single visible focused editable in the main lower composer is required.
+function extractDoubaoDraft() {
+  const base={url:location.href};
+  const selector='textarea,[contenteditable="true"],[contenteditable="plaintext-only"]';
+  function visible(e) {
+    if(!e.isConnected || e.disabled || e.readOnly || e.getAttribute('aria-disabled')==='true')return false;
+    for(let p=e;p && p.nodeType===1;p=p.parentElement){
+      const css=getComputedStyle(p);
+      if(p.hidden||p.getAttribute('aria-hidden')==='true'||css.display==='none'||css.visibility==='hidden')return false;
+    }
+    const r=e.getBoundingClientRect();
+    return r.width>=120 && r.height>=12 && r.bottom>=innerHeight*.55 &&
+      r.top<innerHeight && r.right>innerWidth*.35 && r.left<innerWidth &&
+      e.getClientRects().length>0;
+  }
+  const nodes=[...document.querySelectorAll(selector)].filter(e=>
+    visible(e) && (e.tagName==='TEXTAREA'||e.isContentEditable) &&
+    !e.parentElement?.closest(selector));
+  if(!nodes.length)return {...base,status:'waiting_editor'};
+  if(nodes.length!==1)return {...base,status:'ambiguous_editor'};
+  const e=nodes[0];
+  if(!document.hasFocus() || !(document.activeElement===e||e.contains(document.activeElement)))
+    return {...base,status:'not_focused'};
+  if(e.querySelector('img,video,audio,input[type=file]'))return {...base,status:'editor_attachment'};
+  const text=e.tagName==='TEXTAREA'?e.value:e.innerText;
+  if(typeof text!=='string'||text.length>40000)return {...base,status:'editor_too_long'};
+  return {...base,status:'ok',focused:true,count:1,text};
+}
+async function processDraftJob(client,job) {
+  const url=canonicalDoubao(job.url);
+  if(!url||url!==job.url||!(/^[a-f0-9]{32}$/.test(job.job_id)))return;
+  const send=async(status,extra={})=>post('/result',{client_id:client,job_id:job.job_id,status,...extra});
+  const tabs=(await chrome.tabs.query({url:['https://doubao.com/*','https://www.doubao.com/*'],active:true}))
+    .filter(t=>t.active&&canonicalDoubao(t.url)===url);
+  if(tabs.length!==1){await send(tabs.length?'ambiguous_tab':'waiting_active_tab');return;}
+  const tab=tabs[0];
+  const rows=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},func:extractDoubaoDraft});
+  const data=rows.length===1&&rows[0].frameId===0?rows[0].result:null;
+  const current=await chrome.tabs.get(tab.id);
+  if(!data||canonicalDoubao(data.url)!==url||canonicalDoubao(current.url)!==url||!current.active){
+    await send('page_changed');return;
+  }
+  if(data.status==='ok')await send('ok',{url:data.url,count:data.count,focused:data.focused,text:data.text});
+  else await send(data.status||'error');
+}
+// Read only the current task's bounded marked reply in its exact fixed chat.
+// Render markdown ordered lists with their DOM numbering; never click or mutate.
+function extractDoubaoReply(pid,token) {
+  const base={url:location.href};
+  if(!/^\d{9}$/.test(pid)||!(/^[a-f0-9]{32}$/.test(token)))return {...base,status:'error'};
+  const start='文案开始：'+pid+' '+token,end='文案结束：'+pid+' '+token;
+  function visible(e){
+    for(let p=e;p&&p.nodeType===1;p=p.parentElement){
+      const css=getComputedStyle(p);
+      if(p.hidden||p.getAttribute('aria-hidden')==='true'||css.display==='none'||css.visibility==='hidden'||css.visibility==='collapse')return false;
+    }
+    return !!e&&e.isConnected&&e.getClientRects().length>0;
+  }
+  // No focus dependency or active-tab requirement. The stop signal is an
+  // additional negative gate; the backend also requires a stable complete block.
+  const stop=[...document.querySelectorAll('button,[role="button"]')].some(e=>{
+    if(!visible(e)||e.disabled||e.getAttribute('aria-disabled')==='true')return false;
+    const label=[e.getAttribute('aria-label'),e.getAttribute('title'),e.getAttribute('data-testid'),e.innerText].filter(Boolean).join(' ');
+    return /停止生成|停止回复|停止响应|stop generating|stop responding|stop response|stop.generate/i.test(label);
+  });
+  if(stop)return {...base,status:'generating'};
+  const markerRE=kind=>new RegExp('^[ \\t]*(?:\\*\\*)?文案'+kind+'[：:][ \\t]*'+pid+'[ \\t]+'+token+'(?:\\*\\*)?[ \\t]*$');
+  const starts=markerRE('开始'),ends=markerRE('结束');
+  function blocks(text){
+    const lines=text.replace(/\r\n?/g,'\n').replace(/[\u200b\u200e\u200f\ufeff]/g,'').split('\n');
+    const result=[];
+    for(let i=0;i<lines.length;i++){
+      if(!starts.test(lines[i]))continue;
+      for(let j=i+1;j<lines.length;j++){
+        if(starts.test(lines[j]))break;
+        if(!ends.test(lines[j]))continue;
+        const content=lines.slice(i+1,j).join('\n').trim();
+        // Reject the empty four-heading skeleton in the user's prompt.
+        // Python independently validates EVERY field, marker, limit and bullet.
+        if(/short title\s*[:：]\s*\S/i.test(content)&&/long title\s*[:：]\s*\S/i.test(content)&&
+           /five bullet points\s*[:：]?/i.test(content)&&/product description\s*[:：]?/i.test(content)&&
+           /^[ \t]*1[.)、．][ \t]+\S/m.test(content)){
+          result.push(start+'\n'+content+'\n'+end);
+        }
+        break;
+      }
+    }
+    return result;
+  }
+  function rendered(root){
+    let chunks=[],count=0,size=0;
+    const add=s=>{size+=s.length;if(size>30000)throw Error('reply candidate too long');chunks.push(s)};
+    const walk=n=>{
+      if(++count>10000)throw Error('reply candidate too broad');
+      if(n.nodeType===3){add(n.nodeValue||'');return;}
+      if(n.nodeType!==1)return;
+      const tag=n.tagName;
+      if(['SCRIPT','STYLE','BUTTON','SVG','NOSCRIPT','INPUT','TEXTAREA','NAV','ASIDE'].includes(tag)||n.isContentEditable||n.getAttribute('aria-hidden')==='true'||n.hidden)return;
+      const css=getComputedStyle(n);if(css.display==='none'||css.visibility==='hidden')return;
+      if(tag==='BR'){add('\n');return;}
+      const block=['P','DIV','SECTION','ARTICLE','MAIN','LI','OL','UL','PRE','H1','H2','H3','H4','H5','H6','BLOCKQUOTE'].includes(tag)||/^(block|list-item|flex|grid|table)/.test(css.display);
+      if(block)add('\n');
+      if(tag==='LI' && n.parentElement?.tagName==='OL'){
+        let idx=Number(n.parentElement.getAttribute('start')||1);
+        for(const li of n.parentElement.children){if(li===n)break;if(li.tagName==='LI')idx++;}
+        if(n.hasAttribute('value'))idx=Number(n.getAttribute('value'));
+        // If the visible list already contains a literal index, don't repeat it.
+        if(!/^\s*\d+[.)、．]\s/.test(n.innerText||''))add(String(idx)+'. ');
+      }
+      for(const child of n.childNodes)walk(child);
+      if(block)add('\n');
+    };
+    walk(root);return chunks.join('').replace(/[ \t]+\n/g,'\n').replace(/\n[ \t]+/g,'\n').replace(/(^|\n)([1-5][.)、．])[ \t]*\n+[ \t]*(?=\S)/g,'$1$2 ').replace(/\n{3,}/g,'\n\n');
+  }
+  const found=new Set(),seen=new Set();
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  let node,scanned=0,anchors=0;
+  while((node=walker.nextNode())){
+    if(++scanned>120000)return {...base,status:'waiting_reply'};
+    if(!(node.nodeValue||'').includes(token))continue;
+    if(++anchors>32)return {...base,status:'ambiguous_reply'};
+    let e=node.parentElement;
+    for(let depth=0;e&&depth<18&&e!==document.body&&e!==document.documentElement;depth++,e=e.parentElement){
+      if(!visible(e)||e.closest('textarea,[contenteditable="true"],[contenteditable="plaintext-only"],nav,aside'))break;
+      if(seen.has(e))continue;seen.add(e);
+      // textContent is only used as a bounded marker gate; unrelated text
+      // never leaves the page. Avoid serializing oversized conversation roots.
+      const raw=e.textContent||'';
+      if(raw.length>30000)break;
+      if(!raw.includes(token)||!raw.includes('文案开始')||!raw.includes('文案结束'))continue;
+      let parsed=[];
+      try{parsed=blocks(rendered(e));}catch{continue;}
+      if(parsed.length){for(const b of parsed)found.add(b);break;}
+    }
+  }
+  if(found.size!==1)return {...base,status:found.size?'ambiguous_reply':'waiting_reply'};
+  return {...base,status:'ok',generating:false,text:[...found][0]};
+}
+async function processReplyJob(client,job) {
+  const url=canonicalDoubao(job.url);
+  if(!url||url.endsWith('/chat/')||url!==job.url||!(/^[a-f0-9]{32}$/.test(job.job_id)))return;
+  const send=async(status,extra={})=>post('/result',{client_id:client,job_id:job.job_id,status,...extra});
+  const tabs=(await chrome.tabs.query({url:['https://doubao.com/*','https://www.doubao.com/*']}))
+    .filter(t=>canonicalDoubao(t.url)===url);
+  if(tabs.length!==1){await send(tabs.length?'ambiguous_tab':'waiting_tab');return;}
+  const tab=tabs[0];
+  const rows=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},func:extractDoubaoReply,args:[job.product_id,job.task_token]});
+  const data=rows.length===1&&rows[0].frameId===0?rows[0].result:null;
+  const current=await chrome.tabs.get(tab.id);
+  if(!data||canonicalDoubao(data.url)!==url||canonicalDoubao(current.url)!==url){await send('page_changed');return;}
+  if(data.status==='ok')await send('ok',{url:data.url,generating:data.generating,text:data.text});
+  else await send(data.status||'error');
+}
+async function poll() {
+  if(busy || Date.now()<nextPoll) return;
+  busy=true;nextPoll=Date.now()+1200;
+  try {
+    const client=await clientId();
+    let job=await post('/job',{client_id:client,protocol:2,image_protocol:1,draft_protocol:1,reply_protocol:1});
+    // Once a job connects, poll it immediately and then at short intervals,
+    // not just on the next alarm or a background content-script heartbeat.
+    const deadline=Date.now()+95000;
+    while(job.job_id && Date.now()<deadline) {
+      try {if(job.kind==='image_turn')await processImages(client,job);else if(job.kind==='doubao_draft')await processDraftJob(client,job);else if(job.kind==='doubao_reply')await processReplyJob(client,job);else await processJob(client,job);}
+      catch(e) {
+        try {await post('/result',{client_id:client,job_id:job.job_id,status:'error',error:'本地扩展执行异常：'+String(e).slice(0,250)});}catch{}
+        return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      job=await post('/job',{client_id:client,protocol:2,image_protocol:1,draft_protocol:1,reply_protocol:1});
+    }
+  } catch { /* No running workbench: stay idle, no page actions. */ }
+  finally {busy=false;if(Date.now()>=nextPoll)nextPoll=0;}
+}
+function setup() {chrome.alarms.create(ALARM,{periodInMinutes:0.5});void poll();}
+chrome.runtime.onInstalled.addListener(setup);
+chrome.runtime.onStartup.addListener(setup);
+chrome.alarms.onAlarm.addListener(a=>{if(a.name===ALARM)void poll();});
+chrome.runtime.onMessage.addListener((m,sender)=>{if(m?.type==='amazon-poll'&&(canonical(sender.url||sender.tab?.url)||canonicalDoubao(sender.url||sender.tab?.url)))void poll();});
+chrome.action.onClicked.addListener(()=>{if(!busy)nextPoll=0;void poll();});
+chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+  if(change.status==='complete' && canonical(tab.url) && !busy){nextPoll=0;void poll();}
+});
+void chrome.alarms.get(ALARM).then(a=>{if(!a)setup();});

@@ -1,0 +1,71 @@
+{
+  "manifest_version": 3,
+  "name": "智赢 Amazon 原文采集",
+  "version": "1.5.0",
+  "description": "读取亚马逊原文、豆包草稿和指定批次回复，定位并读取本批图片到本机工作台。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo301EEee6AZaqlOJ4wmDvbquMYDlXvs4NyXk+0pF429UnRz3sg52Y44nJO4Y+9LymUCpopGqRTkMO0t6tA52jEre9B6vsswdFOxA5KSJnf9KUeiVJKtTITb53btKR35vqtOF2w0q5/+FNs/WwBZdNrURvl2GYyp9hN4xYnpsTZqzwYlnXm4eoZ1xu+zcvLl5Dn04cqjd0zm3Q+FRD5iNGMCCG9mXyE1AjBJ3Wi1Rxsd+uI0tu7zSB0Vjx2k7lK4KIyzA9gfVUtgJE32c352zleSs0Mdx6vhc5TqXYkRJfpDZLb3MIk/CrLNxNQY5yoabdtC2xebNOlO8Jlzd27xyKwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://amazon.ca/*",
+    "https://amazon.co.jp/*",
+    "https://amazon.co.uk/*",
+    "https://amazon.com/*",
+    "https://amazon.com.au/*",
+    "https://amazon.de/*",
+    "https://amazon.es/*",
+    "https://amazon.fr/*",
+    "https://amazon.it/*",
+    "https://www.amazon.ca/*",
+    "https://www.amazon.co.jp/*",
+    "https://www.amazon.co.uk/*",
+    "https://www.amazon.com/*",
+    "https://www.amazon.com.au/*",
+    "https://www.amazon.de/*",
+    "https://www.amazon.es/*",
+    "https://www.amazon.fr/*",
+    "https://www.amazon.it/*",
+    "http://127.0.0.1:18761/*",
+    "https://doubao.com/*",
+    "https://www.doubao.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://amazon.ca/*",
+        "https://amazon.co.jp/*",
+        "https://amazon.co.uk/*",
+        "https://amazon.com/*",
+        "https://amazon.com.au/*",
+        "https://amazon.de/*",
+        "https://amazon.es/*",
+        "https://amazon.fr/*",
+        "https://amazon.it/*",
+        "https://www.amazon.ca/*",
+        "https://www.amazon.co.jp/*",
+        "https://www.amazon.co.uk/*",
+        "https://www.amazon.com/*",
+        "https://www.amazon.com.au/*",
+        "https://www.amazon.de/*",
+        "https://www.amazon.es/*",
+        "https://www.amazon.fr/*",
+        "https://www.amazon.it/*",
+        "https://doubao.com/chat/*",
+        "https://www.doubao.com/chat/*"
+      ],
+      "js": [
+        "heartbeat.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "智赢 Amazon 原文采集（点击立即检查任务）"
+  }
+}

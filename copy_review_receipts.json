@@ -1,0 +1,9 @@
+{
+  "28a51c091a72b75f87e9efa5b811b22747b1a00fc677d0ca83c27527ceca4dcf": {
+    "method": "operator_success_screenshot",
+    "screenshot_sha256": "3bbb57d84aae60a5d18ef909848c94e86fabefae2d423f0cffe7402437458b4e"
+  },
+  "6f7cc7114b973afaa9445146e30b6d7e764084121bd0887b5cfb7268a741d5ef": {
+    "method": "operator_verified_after_reopen"
+  }
+}

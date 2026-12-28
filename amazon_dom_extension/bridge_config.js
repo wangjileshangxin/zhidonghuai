@@ -1,0 +1,2 @@
+const BRIDGE_KEY = "69ddb533b6962d171d9b7d7b5929e8671e9999f547209a56c9a7da5c5ca876ae";
+const AMAZON_HOSTS = ["amazon.ca", "amazon.co.jp", "amazon.co.uk", "amazon.com", "amazon.com.au", "amazon.de", "amazon.es", "amazon.fr", "amazon.it", "www.amazon.ca", "www.amazon.co.jp", "www.amazon.co.uk", "www.amazon.com", "www.amazon.com.au", "www.amazon.de", "www.amazon.es", "www.amazon.fr", "www.amazon.it"];
