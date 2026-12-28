@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12'
+VERSION='V1.12.1'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -370,6 +370,23 @@ def _copy_review(ops,pid,uid):
                 matched_fields=sum(b[k]==plain(expected[k]) for k in keys),
                 copy_server_save_verified=False,reason='submit_dispatched_unverified',checked_at=now())
 
+def source_problem(root,pid,uid):
+    """Only a same-product pre-send source failure may leave the copy stage."""
+    if not isinstance(uid,str) or not re.fullmatch('[0-9a-f]{32}',uid):return None
+    try:
+        r=read(Path(root)/'data'/'copy_history'/uid/'report.json')
+        if (r['stage']!='amazon_copy' or r['run_id']!=uid or r['product_id']!=pid
+            or r['status']!='stopped_before_send' or r['phase'] not in
+            ('locate_product','fetch_amazon','load_amazon_dom','load_amazon_in_browser')
+            or any(r[k] is not False for k in ('send_intent','write_started','submit_intent','marketplace_publish'))
+            or r.get('submit_clicked') or r.get('send_dispatched') or r.get('previous_run_id')):return None
+        msg=r['error']
+        if msg in ('采集网址为空或过长','采集网址含空白或多个链接，请核对原网址',
+                   '采集网址不是支持的 Amazon HTTPS 商品页','采集网址没有可核实的商品 ASIN',
+                   '三个目标区域均未取得有效原文，不能生成文案'):
+            return '采集资料待补充，未发送或写入：'+msg
+    except (OSError,ValueError,KeyError,TypeError):pass
+
 def _copy_format_skip(root,pid,uid):
     if not isinstance(uid,str) or not re.fullmatch('[0-9a-f]{32}',uid):return None
     try:
@@ -724,7 +741,29 @@ def completed_product_index(root):
         done[pid]=row
     return done
 
-def can_restart_grid(previous,done,limit):
+def isolated_skip(root,row):
+    """Require independent evidence of an isolated job before leaving its row."""
+    from pathlib import PureWindowsPath
+    pid=row.get('product_id')
+    if not root or not product_id(pid) or row.get('status')!='skipped':return False
+    if row.get('skip_phase')=='copy' and row.get('image') in ('completed','reused'):
+        check={'invalid_reply':_copy_format_skip,'source_missing':source_problem}.get(row.get('copy'))
+        return bool(check and row.get('skip_reason') and check(root,pid,row.get('copy_run_id'))==row['skip_reason'])
+    if row.get('skip_phase') not in ('image_history','image_download') or row.get('copy')!='pending' or row.get('image')!='pending':return False
+    data=Path(root)/'data'
+    slot=data/'skipped_products'/pid
+    if (data/'pending_image_switch.json').exists():return False
+    try:
+        saved,=slot.glob('task04a_*.json')
+        a=read(saved);why=read(slot/'reason.json')
+        n=why['downloaded_count'];total=why['count']
+        return (why['reason']=='partial_download' and why['product_id']==pid==a['product_id']
+                and why['error']==row.get('skip_reason') and a['status']=='ready_for_ai'
+                and a['stage']=='04A.2' and why['job_id']==PureWindowsPath(a['job_folder']).name
+                and type(n) is int and type(total) is int and 0<=n<total==a['count'])
+    except (KeyError,ValueError,TypeError,OSError):return False
+
+def can_restart_grid(previous,done,limit,root=None):
     if not isinstance(previous,dict) or previous.get('limit')!=limit:return False
     if previous.get('stage')!='batch_workflow' or previous.get('status')!='stopped':return False
     if previous.get('marketplace_publish_clicked') is not False:return False
@@ -733,7 +772,7 @@ def can_restart_grid(previous,done,limit):
     if not isinstance(rows,list) or not rows or not all(isinstance(x,dict) for x in rows) or sum(x.get('status')=='completed' for x in rows)!=previous.get('completed_count'):return False
     if not all(isinstance(r,dict) and product_id(r.get('product_id')) and r.get('index')==i and (
                (r.get('status')=='completed' and r['product_id'] in done and r.get('image_job_id')==done[r['product_id']].get('image_job_id'))
-               or (r.get('status')=='skipped' and r.get('skip_reason') and r.get('navigation_verified') is True))
+               or (r.get('status')=='skipped' and r.get('skip_reason') and (r.get('navigation_verified') is True or (i==len(rows) and isolated_skip(root,r)))))
                for i,r in enumerate(rows,1)):return False
     if len({r['product_id'] for r in rows})!=len(rows):return False
     if any(r.get('navigation_verified') is not True or r.get('next_product_id')!=n['product_id']
@@ -741,7 +780,8 @@ def can_restart_grid(previous,done,limit):
     tail=rows[-1]
     return (tail.get('navigation_intent') is True and not tail.get('navigation_verified')
             and not tail.get('next_product_id') and previous.get('current_product_id')==tail['product_id']
-            and ('下一商品红框与刚点击的位置不一致' in str(previous.get('error'))
+            and (('商品列表出现多个完整红框' in str(previous.get('error')) and (tail.get('status')=='completed' or isolated_skip(root,tail)))
+                 or '下一商品红框与刚点击的位置不一致' in str(previous.get('error'))
                  or previous.get('error')=='上次下一商品点击结果未核实，请先核对，不能重复点击。'))
 
 def _list_reconciliation_needed(result,limit):
@@ -784,13 +824,15 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         tail=rows[-1] if isinstance(rows,list) and rows and isinstance(rows[-1],dict) else {}
         if (previous.get('limit')!=limit and tail.get('navigation_intent') and not tail.get('navigation_verified')):
             navigation_block=True
-        pending_lost=(previous.get('limit')==limit and isinstance(rows,list) and rows and isinstance(rows[-1],dict) and rows[-1].get('status')=='completed'
+        pending_lost=(previous.get('limit')==limit and isinstance(rows,list) and rows and isinstance(rows[-1],dict) and rows[-1].get('status') in ('completed','skipped') and rows[-1].get('navigation_verified') is True
                       and previous.get('current_index')==len(rows)+1)
         if not navigation_block and (previous.get('limit')!=limit or pending_lost):
             from batch_checkpoint_recovery import candidate
             recovered=candidate(root,previous,limit)
             if recovered is not None:previous=recovered
     folder=root/'data'/'batch_history'/uid;folder.mkdir(parents=True,exist_ok=bool(_rescan))
+    if can_restart_grid(previous,historical_done,limit,root):
+        write_json(folder/'before_navigation_recovery.json',previous)
     stop=stop or (lambda:(root/'data'/'batch_stop_requests'/(uid+'.request')).exists())
     out={'version':VERSION,'run_id':uid,'stage':'batch_workflow','status':'running','phase':'preflight','limit':limit,'completed_count':0,'products':[],'marketplace_publish_clicked':False,'started_at':now()}
     if isinstance(previous,dict) and previous.get('stage')=='batch_workflow' and previous.get('status') in ('stopped','operator_stopped','running') and (previous.get('limit')==limit or navigation_block):
@@ -843,15 +885,26 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         seen=set();checkpoint();start_index=0
         detached=_isolate(root)
         if detached:update(detached_product=detached,detail='旧修图对话变化，已单独保留 '+detached+'，继续当前列表')
-        if can_restart_grid(previous,historical_done,limit) and isinstance(ops,NativeOps):
-            try:arrival=ops.navigator.recover_arrival(previous,stop)
+        if can_restart_grid(previous,historical_done,limit,root) and isinstance(ops,NativeOps):
+            evidence=previous
+            # Preflight retries have no click screenshot. Use only an exact matching report.
+            if previous.get('phase')=='preflight' and previous['products'][-1].get('click_plan'):
+                for path in folder.parent.glob('*/click_grid.png'):
+                    try:old=read(path.parent/'report.json')
+                    except (ValueError,OSError):continue
+                    if (isinstance(old,dict) and old.get('run_id')==path.parent.name
+                        and old.get('phase')=='next' and old.get('products')==previous['products']
+                        and old.get('list_total')==previous.get('list_total') and old.get('limit')==limit):
+                        evidence=old
+                        break
+            try:arrival=ops.navigator.recover_arrival(evidence,stop)
             except (RuntimeError,ValueError,OSError,KeyError,TypeError):arrival=None
             if arrival and product_id(arrival[0]) and not stop():
                 previous=dict(previous,products=[dict(x) for x in previous['products']])
                 previous['products'][-1].update(navigation_verified=True,next_product_id=arrival[0],arrival_hash=arrival[1],recovered_by='unique_grid_target')
                 out['products']=previous['products']
                 update(detail='红框与原目标及相邻商品连续两次匹配，继续当前商品 '+arrival[0])
-        if can_restart_grid(previous,historical_done,limit) and not previous.get('grid_retry_used'):
+        if can_restart_grid(previous,historical_done,limit,root) and not previous.get('grid_retry_used'):
             # A previous click has no proven destination. Never repeat the
             # stored click or infer the next ID. Rebuild from a fresh first card.
             out['grid_retry_used']=True
@@ -1001,6 +1054,9 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 except Exception as exc:
                     if stop():raise
                     reason=_skip_reason(root,pid,out['phase'],exc)
+                    if not reason and out['phase']=='copy':
+                        reason=source_problem(root,pid,out.get('copy_run_id'))
+                        if reason:row.update(copy='source_missing',copy_run_id=out['copy_run_id'])
                     if not reason and out['phase']=='copy' and row.get('image') in ('completed','reused') and hasattr(ops,'erp'):
                         reason=_copy_format_skip(root,pid,out.get('copy_run_id'))
                         if reason:row.update(copy='invalid_reply',copy_run_id=out.get('copy_run_id'))

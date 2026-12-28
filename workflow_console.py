@@ -34,9 +34,9 @@ class App:
         from core import migrate_confirmed_download_dir
         try:migrate_confirmed_download_dir(ROOT/'data'/'config.json')
         except Exception:pass
-        root.title('智赢跨境 · 自动化工作台 V1.12');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
+        root.title('智赢跨境 · 自动化工作台 V1.12.1');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root);style.theme_use('clam');style.configure('TButton',font=('Microsoft YaHei UI',10),padding=5);style.configure('TLabel',font=('Microsoft YaHei UI',10));style.configure('Treeview',rowheight=30,font=('Microsoft YaHei UI',10));style.configure('Treeview.Heading',font=('Microsoft YaHei UI',10,'bold'));style.configure('Accent.TButton',background='#1769aa',foreground='white');style.map('Accent.TButton',background=[('active','#12568c')])
-        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
+        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.1 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -77,7 +77,7 @@ class App:
         batchbar=ttk.Frame(info);batchbar.pack(fill='x',pady=(8,0))
         self.add_inline_button(batchbar,'开始 / 继续全流程',self.start_batch,True)
         ttk.Label(batchbar,text='数量').pack(side='left',padx=(8,4))
-        initial_limit='全部'
+        initial_limit='全部';previous=None
         try:
             previous=read(ROOT/'data'/'batch_workflow_result.json')
             if (previous.get('stage')=='batch_workflow' and previous.get('products')
@@ -90,6 +90,7 @@ class App:
         self.batch_limit_box.pack(side='left',padx=(0,6))
         self.batch_stop_button=ttk.Button(batchbar,text='完成当前后停止',command=self.request_batch_stop,state='disabled')
         self.batch_stop_button.pack(side='left')
+        self.protection_button(previous)
         ttk.Label(info,text='复用已核实的结果 · 恢复同批任务 · 图片与文案保存后自动下一件',wraplength=680).pack(anchor='w',pady=(8,0))
         ttk.Label(info,text='保留原图；文案可能更新；不发布到平台。运行中请勿操作鼠标。',wraplength=680).pack(anchor='w',pady=(3,0))
         main=ttk.Frame(body,padding=10);main.grid(row=1,column=1,sticky='nsew');main.columnconfigure(0,weight=1);main.rowconfigure(1,weight=3);main.rowconfigure(4,weight=2)
@@ -251,6 +252,30 @@ class App:
             else:label,tag='待运行','todo'
             if i==0 and r.get('product_id'):label=str(r['product_id'])
             self.tree.insert('','end',values=(stage,label),tags=(tag,))
+    def protection_button(self,report):
+        button=self.batch_stop_button
+        button.config(text='完成当前后停止',command=self.request_batch_stop,state='disabled')
+        if not isinstance(report,dict) or report.get('status')!='stopped':return
+        button.config(text='安全退出',command=self.close,state='normal')
+        try:
+            from batch_workflow import can_restart_grid,completed_product_index,isolated_skip
+            if (isolated_skip(ROOT,report['products'][-1]) and not report.get('grid_retry_used')
+                and can_restart_grid(report,completed_product_index(ROOT),report['limit'],ROOT)):
+                button.config(text='安全跳过并继续',command=lambda:self.skip_protected(report))
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError):return
+
+    def skip_protected(self,report):
+        if self.busy:return
+        try:
+            if read(ROOT/'data'/'batch_workflow_result.json')!=report:
+                raise ValueError('断点已变化，请重新打开工作台。')
+            pid=report['current_product_id']
+            if not messagebox.askokcancel('安全跳过并继续',f'商品 {pid} 已隔离，保留文件，不计成功。请确认智赢仍在原分类。先核对是否已到下一件，必要时从首件重查，按编号跳过已完成商品。',parent=self.root):return
+            self.batch_limit.set(str(report['limit'] or '全部'))
+            self.start_batch()
+        except (ValueError,OSError,KeyError) as exc:
+            messagebox.showwarning('保留断点',str(exc),parent=self.root)
+
     def start_batch(self):
         if self.busy:return
         import uuid,time
@@ -263,7 +288,7 @@ class App:
         qty='全部商品' if limit==0 else f'最多 {limit} 件商品'
         uid=uuid.uuid4().hex;self.batch_id=uid;self.busy=True;self.set_prompt_enabled(False)
         for b in self.buttons:b.config(state='disabled')
-        self.batch_stop_button.config(state='normal')
+        self.batch_stop_button.config(text='完成当前后停止',command=self.request_batch_stop,state='normal')
         self.summary.set('连续处理：正在核对上次进度，'+qty)
         self.logline('开始全流程连续处理；批次 '+uid)
         self.visible_task.begin('连续处理商品')
@@ -460,7 +485,7 @@ class App:
                     if r.get('run_id')!=self.batch_id:continue
                     self.render_batch(r)
                     if typ=='batch_progress':continue
-                    self.busy=False;self.batch_id=None;self.batch_stop_button.config(state='disabled')
+                    self.busy=False;self.batch_id=None;self.protection_button(r)
                     self.set_prompt_enabled(True);self.visible_task.finish()
                     for b in self.buttons:b.config(state='normal')
                     text={'completed':'本轮连续处理完成。','visible_boundary':'已到安全边界，未确认下一商品。','operator_stopped':'已按请求停止，不再处理新商品。'}.get(r.get('status'),'连续任务安全停止，未自动重试。')
@@ -615,7 +640,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.1')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -672,7 +697,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.1','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -810,7 +835,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.1','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

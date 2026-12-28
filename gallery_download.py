@@ -9,8 +9,20 @@ from gallery_vision import (layout,arrows,same_layout,same_strip,hover_card,full
                             card_points,tooltip,pan_shift,placeholder_tile)
 from batch_paste import now
 MAX_GALLERY_COUNT=20
-MAX_PAGE_WAIT=30
+MAX_PAGE_WAIT=45
 PAGE_WAIT_SECONDS=90
+
+def wait_original_strip(base,info,away,sleep):
+    # Retry observation only. Never replace the verified reference with a new tile.
+    for attempt in range(14):
+        frame,current=away(info)
+        if same_strip(base,frame,current):
+            if not attempt:return frame,current
+            sleep(.25)
+            frame,current=away(current)
+            if same_strip(base,frame,current):return frame,current
+        if attempt<13:sleep(.45)
+    raise RuntimeError('轮播持续变化，未再次点击，保留已下载图片。')
 
 def gallery_session(ctx,ob,cid,folder,before,out,save,wait,snapshot,sleep=time.sleep):
     """Called from the visual_download job lock after checking job and chat."""
@@ -146,7 +158,7 @@ def gallery_session(ctx,ob,cid,folder,before,out,save,wait,snapshot,sleep=time.s
             require(len(known)+len(new)==count,'轮播可见结果数与本批原图数不一致；停止，保留已下载图片。')
         require(new or 'right' in nav,'没有找到本批图片。')
         for start,end,rect in new:
-            cleared,ci=away(info);require(same_strip(base,cleared,ci),'下载前轮播已变化。')
+            cleared,ci=wait_original_strip(base,info,away,sleep)
             x=(rect[0]+rect[2])//2;hover,hi=move_to((x,ci['hover_y']),.5)
             got=hover_card(base,hover,hi,(x,ci['hover_y']))
             require(got and all(abs(a-b)<=8*s for a,b in zip(got,rect)),'下载前卡片边界未复核。')
@@ -182,10 +194,6 @@ def gallery_session(ctx,ob,cid,folder,before,out,save,wait,snapshot,sleep=time.s
             require(len(known)==count,'未完整下载本批图片。')
             out.update(status='download_file_observed',phase='complete',actual_result_count_verified=True,finished_at=now());save();return out
         require(len(known)<count,'已达到本批数量但轮播仍有后续图片；不自动回传。')
-        for retry in range(9):
-            f,i=away(info)
-            if same_strip(base,f,i):break
-            if retry<8:sleep(.45)
-        else:raise RuntimeError('翻页前轮播持续变化，已保留下载记录。')
+        f,i=wait_original_strip(base,info,away,sleep)
         anchor=f;frame,info,shift=nav_click(f,i,'right');expected_shift=shift;offset+=shift
     raise RuntimeError('轮播翻页次数已达上限，停止。')

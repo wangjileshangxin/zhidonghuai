@@ -131,6 +131,8 @@ def run(root=ROOT,run_id=None,*,erp_factory=None,browser_factory=None,public_fet
             update(hover_diagnostics=erp.hover_parking.snapshot())
         pid=erp.product_id
         require(expected_product_id is None or pid==expected_product_id,'批量任务要求当前商品 '+str(expected_product_id)+'，实际商品 '+str(pid)+'；未发送、未写入。')
+        # Bind a failed source read to the verified product before any send or write.
+        if not test_only and not source_only:r['product_id']=pid
         url=canonical(erp.source())
         if not test_only and not source_only:
             from copy_task_router import route,saved_result

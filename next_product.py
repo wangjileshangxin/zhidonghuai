@@ -25,6 +25,13 @@ class Card:
     @property
     def box(self):return self.x,self.y,self.x+self.w,self.y+self.h
 
+def verified_predecessor(row):
+    # A navigation link is not a successful product submission.
+    return row.get('status')=='completed' or (
+        row.get('status')=='skipped' and bool(row.get('skip_reason'))
+        and row.get('navigation_intent') is True and row.get('navigation_verified') is True
+        and bool(row.get('next_product_id')))
+
 def near(a,b,tolerance=4):
     return max(abs(x-y) for x,y in zip(a.box,b.box))<=tolerance
 
@@ -884,7 +891,7 @@ class GridNavigator:
                 if (r.get('run_id')!=path.parent.name or r.get('first_product_id')!=checkpoint.get('first_product_id')
                         or r.get('list_total')!=checkpoint.get('list_total')):continue
                 for row in r.get('products') or []:
-                    if (row.get('status')=='completed' and row.get('product_id')==previous.get('product_id')
+                    if (verified_predecessor(row) and row.get('product_id')==previous.get('product_id')
                             and row.get('navigation_verified') is True and row.get('next_product_id')==expected
                             and (row.get('plan') or {}).get('target_hash')==want):
                         try:return self.checkpoint_snapshot(r,row)
@@ -955,7 +962,7 @@ class GridNavigator:
                     rows=checkpoint.get('products') or []
                     require(completed>0 and len(rows)>1 and len(rows[:-1])==completed,'无法核实中断前的上一件商品。')
                     prev=rows[-2];want=(prev.get('plan') or {}).get('target_hash')
-                    require(prev.get('status')=='completed' and prev.get('navigation_verified') is True
+                    require(verified_predecessor(prev) and prev.get('navigation_verified') is True
                             and prev.get('next_product_id')==expected and isinstance(want,str) and len(want)==64,
                             '上一件商品的导航记录不完整。')
                     first,_=self._snapshot(e,verify_prices=False,need_next=True);self.sleep(.3)
@@ -978,7 +985,7 @@ class GridNavigator:
                         '当前列表与中断时的商品图片不一致，不能续跑。')
                 return expected,total
         rows=checkpoint.get('products') or [];done=rows[:-1]
-        require(len(done)==completed and completed>0 and done[-1].get('status')=='completed',
+        require(len(done)==completed and completed>0 and verified_predecessor(done[-1]),
                 '无法确认中断前已完成商品。')
         prev=done[-1]
         require(e.product_id==prev.get('product_id') and prev.get('navigation_verified') is True
@@ -1169,7 +1176,10 @@ class GridNavigator:
                         return candidate.product_id
                     previous=signature
             except SelectionNotVisible as exc:previous=None;last_reason=str(exc)
-            except NavigationStopped:raise
+            except NavigationStopped as exc:
+                if '商品列表出现多个完整红框' not in str(exc):raise
+                # The click has already happened. Observe only until the existing deadline.
+                previous=None;last_reason=str(exc)
             except (NoCurrentProductDetail,RuntimeError) as exc:previous=None;last_reason=str(exc)
             self.sleep(.50)
         raise NavigationStopped('点击下一商品后45秒未核实，未再次点击。'+last_reason)

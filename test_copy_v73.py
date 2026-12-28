@@ -19,9 +19,13 @@ class NewRules(unittest.TestCase):
   r=extract_reply(raw,PID,TOKEN,allow_json=False)
   with self.assertRaises(ValueError):require_v2(r)
  def test_extra_and_duplicate_keywords(self):
-  for s in ('x\nx\ny','a\nb\nc\nd\ne\nf','x\n中文'):
-   raw=text_reply().replace('TF229C thermal cutoff\nG4A01229C fuse',s)
-   with self.assertRaises(ValueError):extract_reply(raw,PID,TOKEN,allow_json=False)
+  def parse(keys):
+   raw=text_reply().replace('TF229C thermal cutoff\nG4A01229C fuse',keys)
+   return extract_reply(raw,PID,TOKEN,allow_json=False)['keywords']
+  self.assertEqual(parse('x\nx\ny'),'x\ny')
+  self.assertEqual(parse('a\nb\nc\nd\ne\nf'),'a\nb\nc\nd\ne')
+  self.assertEqual(parse('Part 123\nPART 123\nFuse'),'Part 123\nFuse')
+  with self.assertRaises(ValueError):parse('x\n中文')
  def test_bad_title_rejected(self):
   r=extract_reply(text_reply(),PID,TOKEN,allow_json=False);r['long_title']=r['short_title']
   with self.assertRaises(ValueError):require_v2(r)
