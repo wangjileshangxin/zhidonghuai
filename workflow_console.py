@@ -34,9 +34,9 @@ class App:
         from core import migrate_confirmed_download_dir
         try:migrate_confirmed_download_dir(ROOT/'data'/'config.json')
         except Exception:pass
-        root.title('智赢跨境 · 自动化工作台 V1.12.1');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
+        root.title('智赢跨境 · 自动化工作台 V1.12.2');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root);style.theme_use('clam');style.configure('TButton',font=('Microsoft YaHei UI',10),padding=5);style.configure('TLabel',font=('Microsoft YaHei UI',10));style.configure('Treeview',rowheight=30,font=('Microsoft YaHei UI',10));style.configure('Treeview.Heading',font=('Microsoft YaHei UI',10,'bold'));style.configure('Accent.TButton',background='#1769aa',foreground='white');style.map('Accent.TButton',background=[('active','#12568c')])
-        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.1 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
+        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.2 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -253,35 +253,70 @@ class App:
             if i==0 and r.get('product_id'):label=str(r['product_id'])
             self.tree.insert('','end',values=(stage,label),tags=(tag,))
     def protection_button(self,report):
-        button=self.batch_stop_button
-        button.config(text='完成当前后停止',command=self.request_batch_stop,state='disabled')
-        if not isinstance(report,dict) or report.get('status')!='stopped':return
-        button.config(text='安全退出',command=self.close,state='normal')
-        try:
-            from batch_workflow import can_restart_grid,completed_product_index,isolated_skip
-            if (isolated_skip(ROOT,report['products'][-1]) and not report.get('grid_retry_used')
-                and can_restart_grid(report,completed_product_index(ROOT),report['limit'],ROOT)):
-                button.config(text='安全跳过并继续',command=lambda:self.skip_protected(report))
-        except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError):return
+        self.batch_stop_button.config(text='跳过 / 解保护 / 重扫',command=self.skip_protected,state='normal')
 
-    def skip_protected(self,report):
+    def skip_protected(self):
         if self.busy:return
-        try:
-            if read(ROOT/'data'/'batch_workflow_result.json')!=report:
-                raise ValueError('断点已变化，请重新打开工作台。')
-            pid=report['current_product_id']
-            if not messagebox.askokcancel('安全跳过并继续',f'商品 {pid} 已隔离，保留文件，不计成功。请确认智赢仍在原分类。先核对是否已到下一件，必要时从首件重查，按编号跳过已完成商品。',parent=self.root):return
-            self.batch_limit.set(str(report['limit'] or '全部'))
-            self.start_batch()
-        except (ValueError,OSError,KeyError) as exc:
-            messagebox.showwarning('保留断点',str(exc),parent=self.root)
+        from batch_workflow import manual_release,REPORT,product_id
+        path=ROOT/'data'/REPORT
+        try:report=read(path) if path.exists() else None
+        except Exception as exc:
+            messagebox.showerror('断点无法读取',str(exc),parent=self.root);return
+        win=tk.Toplevel(self.root);win.title('跳过商品 / 解除保护');win.transient(self.root)
+        box=ttk.Frame(win,padding=16);box.pack(fill='both',expand=True)
+        def label(t):ttk.Label(box,text=t,wraplength=460).pack(anchor='w',pady=4)
+        label('有新商品插到前面？两栏留空，点“从头扫描”。已完成和手动跳过的编号会保留。')
+        label('报告中的商品编号仅供参考：'+str((report or {}).get('current_product_id') or '未定位'))
+        label('要跳过的九位商品编号（留空仅解除导航保护）。跳过记录持续有效，不算完成。')
+        skip=ttk.Entry(box);skip.pack(fill='x')
+        label('手动接续时，请先在智赢打开下一件，再填写它的九位编号。只处理这个详情，不点商品框。')
+        target=ttk.Entry(box);target.pack(fill='x')
+        label('旧断点自动备份。不会重新提交旧任务。若有未保存修改，请先在智赢核实。')
+        def apply(mode):
+            if self.busy:return
+            old=skip.get().strip();new=target.get().strip()
+            if mode=='scan' and (old or new):
+                messagebox.showwarning('从头扫描','两栏留空即可重新扫描。如要加入跳过名单，请点“跳过并自动继续”。',parent=win);return
+            if mode=='detail' and not product_id(new):
+                messagebox.showwarning('核对编号','请输入已打开的下一件商品编号。',parent=win);return
+            if mode!='detail' and new:
+                messagebox.showwarning('已填写下一件','请点“处理已选商品”，或清空第二栏。',parent=win);return
+            if mode=='auto' and not product_id(old):
+                messagebox.showwarning('核对编号','请输入要跳过的商品编号。',parent=win);return
+            if mode=='undo':
+                if not product_id(old) or not messagebox.askokcancel('取消手动跳过','恢复 '+old+' 的排队资格？保留原任务记录，不自动重做。',parent=win):return
+                try:
+                    with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
+                        hold=ROOT/'data'/'manual_holds'/(old+'.json')
+                        if not hold.is_file() or read(hold).get('product_id')!=old:raise ValueError('未找到该编号的手动跳过记录。')
+                        import uuid
+                        dest=ROOT/'data'/'navigation_backups'/('unhold_'+uuid.uuid4().hex+'.json')
+                        dest.parent.mkdir(exist_ok=True,parents=True)
+                        hold.rename(dest)
+                    win.destroy();self.summary.set('已取消手动跳过 '+old+'，保留原任务记录。')
+                except Exception as exc:messagebox.showerror('操作未完成',str(exc),parent=win)
+                return
+            action={'scan':'从第一页首件扫描当前分类全部商品','auto':'重扫当前分类并继续','detail':'只处理已打开的 '+new,'reset':'只解除保护，留在工作台'}[mode]
+            if not messagebox.askokcancel('请确认',('持续跳过 '+old if old else '不新增跳过记录')+'。'+action+'。',parent=win):return
+            try:
+                with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
+                    dest=manual_release(ROOT,report,old,new)
+            except Exception as exc:
+                messagebox.showerror('操作未完成',str(exc),parent=win);return
+            win.destroy();self.summary.set('导航保护已解除，工作台保持打开。')
+            self.logline('已备份断点 '+str(dest)+'；跳过 '+(old or '无'))
+            if mode in ('auto','scan'):self.batch_limit.set('全部');self.start_batch()
+            elif mode=='detail':self.start_batch(manual_pid=new)
+        for mode,text in [('scan','从头扫描'),('auto','跳过并自动继续'),('detail','处理已选商品'),('reset','只解除保护'),('undo','取消跳过')]:
+            ttk.Button(box,text=text,command=lambda m=mode:apply(m)).pack(side='left',padx=3,pady=10)
+        skip.focus_set()
 
-    def start_batch(self):
+    def start_batch(self,manual_pid=None):
         if self.busy:return
         import uuid,time
         try:
             from next_product import parse_limit
-            limit=parse_limit(self.batch_limit.get())
+            limit=1 if manual_pid else parse_limit(self.batch_limit.get())
             if not read_config()['exe'].strip():raise ValueError('请在基础路径设置中填写智赢 EXE。')
             if not self.allow_unsaved():return
         except Exception as e:messagebox.showwarning('连续处理设置',str(e),parent=self.root);return
@@ -297,7 +332,7 @@ class App:
             try:
                 exe=ROOT/'.venv'/'Scripts'/'python.exe'
                 with (ROOT/'data'/('batch_launcher_'+uid+'.log')).open('w',encoding='utf-8') as log:
-                    proc=subprocess.Popen([str(exe),'-X','utf8','-B',str(ROOT/'batch_workflow.py'),'--run-id',uid,'--limit',str(limit)],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    proc=subprocess.Popen([str(exe),'-X','utf8','-B',str(ROOT/'batch_workflow.py'),'--run-id',uid,'--limit',str(limit)]+(['--detail',manual_pid] if manual_pid else []),cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     last=None
                     while proc.poll() is None:
                         try:
@@ -489,6 +524,7 @@ class App:
                     self.set_prompt_enabled(True);self.visible_task.finish()
                     for b in self.buttons:b.config(state='normal')
                     text={'completed':'本轮连续处理完成。','visible_boundary':'已到安全边界，未确认下一商品。','operator_stopped':'已按请求停止，不再处理新商品。'}.get(r.get('status'),'连续任务安全停止，未自动重试。')
+                    if r.get('manual_detail') and r.get('status')=='completed':text='已结束单件处理，未自动切换。'
                     self.summary.set(text+' 已完成 '+str(r.get('completed_count',0))+'/'+str(r.get('target_count') if r.get('target_count') is not None else r.get('limit') or '全部')+' 件。'+str(r.get('error','')))
                     self.logline(self.summary.get()+'\n报告：data/batch_history/'+str(r.get('run_id'))+'/report.json')
                     self.root.deiconify();self.root.lift()
@@ -640,7 +676,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.1')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.2')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -697,7 +733,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.1','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.2','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -835,7 +871,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.1','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.2','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

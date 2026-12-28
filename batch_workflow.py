@@ -4,7 +4,7 @@ Reuses existing production scripts, never clicks marketplace publish, never
 retries uncertain actions. A new batch requires an explicit user start.
 """
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict,dataclass
 from pathlib import Path
 import os,re,sys,time,uuid
 from core import read_config,write_json
@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.1'
+VERSION='V1.12.2'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -23,6 +23,30 @@ def require(ok,msg):
 
 def product_id(value):
     return isinstance(value,str) and re.fullmatch(r'[0-9]{9}',value) is not None
+
+@dataclass(frozen=True)
+class DetailOnly:
+    product_id:str
+
+def manual_release(root,expected,skip='',target=''):
+    """Called with the batch lock. Archive the navigation pointer, never job files."""
+    data=Path(root)/'data';latest=data/REPORT
+    require(not skip or product_id(skip),'请核对要跳过的九位商品编号。')
+    require(not target or product_id(target),'请核对打开的九位商品编号。')
+    require(not target or skip!=target,'不能处理刚刚跳过的商品。')
+    require((read(latest) if latest.exists() else None)==expected,'批次已变化，请重新打开跳过窗口。')
+    if target:require(not (data/'manual_holds'/(target+'.json')).exists(),'目标在手动跳过名单中，请另选商品。')
+    archive=data/'navigation_backups'/uuid.uuid4().hex
+    archive.mkdir(parents=True)
+    if latest.exists():
+        (archive/REPORT).write_bytes(latest.read_bytes())
+        require(read(archive/REPORT)==expected,'备份核对失败，未解除保护。')
+    event=dict(stage='manual_release',status='released',product_id=skip,selected=target,
+               at=now(),backup=archive.name,reason=(expected or {}).get('error') or '人工跳过')
+    write_json(archive/'action.json',event)
+    if skip:write_json(data/'manual_holds'/(skip+'.json'),event)
+    write_json(latest,event)
+    return archive
 
 def confirmed_image(r,pid,job=None,count=None):
     n=r.get('count')
@@ -809,12 +833,17 @@ def _list_reconciliation_needed(result,limit):
     if result.get('resume_navigation_intent') and result.get('resume_navigation_verified') is not True:return False
     return all(not row.get('navigation_intent') or row.get('navigation_verified') is True for row in result.get('products') or [])
 
-def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_rescan=0):
+def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_rescan=0,manual_pid=None):
     root=Path(root)
     require(isinstance(uid,str) and re.fullmatch(r'[a-f0-9]{32}',uid),'批次编号无效。')
     require(type(limit) is int and limit>=0,'数量必须为全部（0）或正整数。')
     latest=root/'data'/REPORT
     previous=read(latest) if latest.is_file() and not _rescan else None
+    if manual_pid:
+        require(product_id(manual_pid) and limit==1 and isinstance(previous,dict)
+                and previous.get('stage')=='manual_release' and previous.get('selected')==manual_pid,
+                '人工选择已变化，未处理。')
+    if isinstance(previous,dict) and previous.get('stage')=='manual_release':previous=None
     historical_done=completed_product_index(root)
     navigation_block=bool(isinstance(previous,dict) and previous.get('limit')!=limit and previous.get('resume_navigation_intent') and not previous.get('resume_navigation_verified'))
     # A failed restart with a different quantity must not erase the earlier
@@ -826,7 +855,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
             navigation_block=True
         pending_lost=(previous.get('limit')==limit and isinstance(rows,list) and rows and isinstance(rows[-1],dict) and rows[-1].get('status') in ('completed','skipped') and rows[-1].get('navigation_verified') is True
                       and previous.get('current_index')==len(rows)+1)
-        if not navigation_block and (previous.get('limit')!=limit or pending_lost):
+        if not previous.get('manual_detail') and not navigation_block and (previous.get('limit')!=limit or pending_lost):
             from batch_checkpoint_recovery import candidate
             recovered=candidate(root,previous,limit)
             if recovered is not None:previous=recovered
@@ -835,6 +864,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         write_json(folder/'before_navigation_recovery.json',previous)
     stop=stop or (lambda:(root/'data'/'batch_stop_requests'/(uid+'.request')).exists())
     out={'version':VERSION,'run_id':uid,'stage':'batch_workflow','status':'running','phase':'preflight','limit':limit,'completed_count':0,'products':[],'marketplace_publish_clicked':False,'started_at':now()}
+    if manual_pid:out['manual_detail']=manual_pid
     if isinstance(previous,dict) and previous.get('stage')=='batch_workflow' and previous.get('status') in ('stopped','operator_stopped','running') and (previous.get('limit')==limit or navigation_block):
         # Persist the last checkpoint even if preflight or verification fails.
         for key in ('grid_retry_used','products','completed_count','current_product_id','current_index','list_total','target_count','first_product_id','start_navigation_intent','resume_navigation_intent','resume_navigation_verified','resume_navigation_from','resume_navigation_to'):
@@ -883,7 +913,9 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         if isinstance(ops,NativeOps):
             ops.navigator.stop=stop;ops.navigator.progress=progress
         seen=set();checkpoint();start_index=0
-        detached=_isolate(root)
+        if manual_pid:
+            ops.verify_product(manual_pid);checkpoint();ops.verify_product(manual_pid)
+        detached=None if manual_pid else _isolate(root)
         if detached:update(detached_product=detached,detail='旧修图对话变化，已单独保留 '+detached+'，继续当前列表')
         if can_restart_grid(previous,historical_done,limit,root) and isinstance(ops,NativeOps):
             evidence=previous
@@ -978,7 +1010,10 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     '上次首件定位操作结果未核实，请先检查商品；未再次点击。')
             update(phase='start',detail='自动定位当前筛选列表的首件商品')
             def start_intent(action):update(start_navigation_intent=action,detail='准备单次操作：'+action)
-            expected,total=ops.start(stop,start_intent,progress)
+            if manual_pid:
+                expected,total=manual_pid,1
+                update(detail='按人工选择核对详情编号，仅处理这一件，不点击列表。')
+            else:expected,total=ops.start(stop,start_intent,progress)
             require(type(total) is int and total>=0,'未核实筛选列表商品总数。')
             target=total if limit==0 else min(limit,total)
             update(list_total=total,target_count=target,first_product_id=expected)
@@ -988,7 +1023,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         require(product_id(expected),'首件商品编号未核实。')
         for index in range(start_index,target):
             checkpoint();update(phase='locate',current_index=index+1,detail='',elapsed=0)
-            plan=ops.plan(expected,need_next=index+1<target);pid=plan.product_id
+            plan=DetailOnly(expected) if manual_pid else ops.plan(expected,need_next=index+1<target);pid=plan.product_id
             require(product_id(pid) and (expected is None or expected==pid) and pid not in seen,'商品编号重复或与上一导航结果不一致。')
             seen.add(pid);row={'product_id':pid,'index':index+1,'image':'pending','copy':'pending','status':'running','plan':asdict(plan)}
             restore_image=bool(resume and index==start_index and last.get('image') in ('completed','reused'))
@@ -1013,6 +1048,15 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 if stop():update(status='operator_stopped',phase='complete',detail='当前商品已处理完，未点击下一商品。');break
                 expected=navigate(row,plan)
                 if stop():update(status='operator_stopped',phase='complete',detail='已切换到新商品，但尚未处理。');break
+                continue
+            hold=root/'data'/'manual_holds'/(pid+'.json')
+            if hold.exists():
+                ops.verify_product(pid)
+                row.update(status='skipped',skip_reason='人工跳过，待复核 '+pid,skip_phase='manual')
+                update(detail=row['skip_reason'])
+                if index+1==target:
+                    update(status='completed',phase='complete');break
+                expected=navigate(row,plan)
                 continue
             if _restore_focus_job(root,pid):
                 update(detail='恢复原批次，仅核对生成结果，不重新发送')
@@ -1108,10 +1152,10 @@ def main():
         import ctypes
         try:ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:pass
-    p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);p.add_argument('--detail');a=p.parse_args()
     try:
         with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
-            r=run_batch(ROOT,a.run_id,a.limit)
+            r=_run_batch_once(ROOT,a.run_id,1,manual_pid=a.detail) if a.detail else run_batch(ROOT,a.run_id,a.limit)
         return 0 if r['status'] in ('completed','visible_boundary','operator_stopped') else 2
     except Exception as e:
         print(str(e),file=sys.stderr);return 2

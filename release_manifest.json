@@ -1,5 +1,5 @@
 {
-  "version": "V1.12.1",
+  "version": "V1.12.2",
   "files": {
     "CHANGELOG_LEGACY.txt": "0f1cf2e601400436481bfdf4e8d0874e27e3f9d504ef0b716150500f9b1ef7be",
     "PROJECT_MAP.md": "c9216ff59440b8f04701f1d011c4516bfae61b46ddca19fc3c88b3a474705c58",
@@ -19,7 +19,7 @@
     "auto_send.py": "218d49b5e3e606c0ff0ccc273fa6bb80d2eb1ab06cf4ca5ca044c9ddbbf28928",
     "batch_checkpoint_recovery.py": "47f53c58a936c33b4cf437e95711039571209ffe2149c2e8213e9a98ac92fd28",
     "batch_paste.py": "815d61a2ef25b86903c67186a9e16ea62c3713f6791bf9eeeefa88774e54b534",
-    "batch_workflow.py": "d2470d41022be17bc8c69befb521efe86f9d32e501e9e26a33ba43d7b54b2860",
+    "batch_workflow.py": "aefba5e0317ff7160563066da8c71c2dfe652407b0b505c8ea9fe7ce5a719701",
     "check_before_test.bat": "15d862e1a8f7e623982c0d0dde22e21aa26bbfee6689960ddb7e8b88d0eae095",
     "clipboard_transfer.py": "e4adbe87ce37dffea23fd336f9104347ed0ee8d759c212df421e6862893839da",
     "composer_focus.py": "b35abf84d94765e42e0f021181785b83dddd07558f52e1759fc9024351298120",
@@ -75,7 +75,7 @@
     "install_workbench.bat": "98adccb2d146e084da4a215e01c7899c0e77218e9b283195cd97a8acd209b2e2",
     "main.py": "28761357466ac2242c9c64f73986fcec6085302dfef5276dbee9031c95e5bbfb",
     "native_paste.py": "6d9700815e1c8020bbb974f2bd4ba377550721e49495cb15a9bd3818e794f9de",
-    "next_product.py": "ee9f0ae3d432f2d81186e2aa93dd24b979186b0a157b6aee1cccc0b72af8030f",
+    "next_product.py": "11d9cdf60db801138080fc426208e7453228fa74cae2a0af4553fbaefdb182d2",
     "original_slot_baseline.py": "b4b50ed928a08a9c922fbdf06d6753a4940e9a66d612370af62e1e6ec53f7a85",
     "product_steps.py": "51874096984785dac19c58efaa67f8185711c065cdee2f8affe6a9905a8267b3",
     "prompt_editor.py": "39f0cff4e1926f0db3d0c1e1e09bb58d28bd73bf9d0c07682a13c8412cc902be",
@@ -233,7 +233,7 @@
     "visual_download.py": "1a79f0a12547fa6c5b4057fc3591cc7709e01f8fc92a707c6b118d614d35d2bf",
     "workbench_visibility.py": "8c51696b53506a75fc8b7c02c16bfe107966d4964d817c894545d5e2510fe08c",
     "worker.py": "14df823320a1b8cc909798e21fa4a775146db0625716add6ef7cfbf9adc903c0",
-    "workflow_console.py": "7a69c51a57f92ed5d832d47616124097e6c427b5da32ed130c9921264c2de3c7",
+    "workflow_console.py": "6bbe8a15f0b3ab832a8d8630dea2f38a99e9d3180f03cd7c0ae74150be4bd541",
     "workflow_integrated.py": "de49b47b72f419aed8daf2eb2a42308f55bfe97a750b36a653a5a148c4015a81",
     "test_navigation_v106.py": "abd377d977eeb0d267cfee11efb985b591cc1a3eb0d3fff6fcba27e055aad783",
     "original_mirror.py": "f9727d2e43d2fcc3665e77de3ba44e3a9b661bdc49b58723f7be26834af4d3d2",

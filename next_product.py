@@ -72,6 +72,16 @@ def _outlines(frame, shape=None, *, allow_missing=False):
     a=np.asarray(frame.convert('RGB'),dtype='int16');r,g,b=a[:,:,0],a[:,:,1],a[:,:,2]
     red=(r>=160)&(g<=145)&(b<=145)&(r-g>=45)&(r-b>=45)
     selected=_rectangles(red)
+    # A photo can contain its own red frame. Discard only fully enclosed
+    # outlines inside a single pure-red UI rim, never adjacent selections.
+    if len(selected)>1:
+        ui=(r>=220)&(g<=55)&(b<=55)
+        outer=[c for c in _rectangles(ui) if any(near(c,x,3) for x in selected)]
+        if len(outer)==1:
+            c=outer[0]
+            if all(near(c,d,3) or (c.x<d.x and c.y<d.y and
+                    c.x+c.w>d.x+d.w and c.y+c.h>d.y+d.h) for d in selected):
+                selected=[c]
     require(len(selected)<=1,'商品列表出现多个完整红框，无法唯一定位，未点击。')
     if not selected and not allow_missing:
         raise SelectionNotVisible('当前商品的完整红框不在列表可见区域。')
@@ -453,6 +463,9 @@ class GridNavigator:
                 self.progress(detail='正在左侧列表向上找回当前商品红框（第 '+str(missing)+' 次）')
                 self._wheel(e,grid,1,stop);last_grid=grid
                 continue
+            except NavigationStopped as exc:
+                if '多个完整红框' not in str(exc):raise
+                previous=None;last_empty=None;self.sleep(.45);continue
             last_empty=None
             if plan==previous:
                 if last_grid is not None:
