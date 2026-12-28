@@ -99,16 +99,35 @@ async function bounded(request,ms,label){
   try{return await Promise.race([request,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),ms)})])}
   finally{clearTimeout(timer)}
 }
+async function cleanupAmazon(s) {
+  if(!s?.owned || !s.url || canonical(s.url)!==s.url || !Number.isInteger(s.tab_id) || s.blocked) return;
+  try {
+    const t=await chrome.tabs.get(s.tab_id);
+    if(t.id===s.tab_id && !t.active && !t.pinned && !t.pendingUrl &&
+       t.windowId===s.windowId && canonical(t.url)===s.url) await chrome.tabs.remove(t.id);
+  } catch {} // No fallback to an active or similar tab.
+}
+async function expireAmazon(){
+  const s=(await chrome.storage.session.get(STATE))[STATE];
+  if(s?.url && Date.now()-s.started>125000){
+    await cleanupAmazon(s);
+    await chrome.storage.session.remove(STATE);
+  }
+}
 async function processJob(client,job) {
   const url=canonical(job.url);
   if(!url || url!==job.url || !/^[a-f0-9]{32}$/.test(job.job_id)) return;
   let s=(await chrome.storage.session.get(STATE))[STATE];
   if(!s || s.job_id!==job.job_id) {
-    s={job_id:job.job_id,tab_id:null,owned:false,opening:false,started:Date.now(),previous:null,stable_at:0};
+    if(s) await cleanupAmazon(s);
+    s={url,job_id:job.job_id,tab_id:null,owned:false,opening:false,started:Date.now(),previous:null,stable_at:0};
     await setState(s);
   }
   const report=async(status,extra={})=>post('/progress',{client_id:client,job_id:job.job_id,status,...extra});
-  const send=async(status,extra={})=>post('/result',{client_id:client,job_id:job.job_id,status,...extra});
+  const send=async(status,extra={})=>{
+    try{return await post('/result',{client_id:client,job_id:job.job_id,status,...extra});}
+    finally{if(status==='error')await cleanupAmazon(s);}
+  };
   let tab;
   if(s.tab_id!==null) {
     try {tab=await chrome.tabs.get(s.tab_id);} catch {await send('error',{error:'本次目标 Amazon 标签已关闭，未重新打开'});return;}
@@ -121,7 +140,7 @@ async function processJob(client,job) {
       }
       s.openedAt=Date.now();
       s.opening=true;await setState(s);
-      tab=await bounded(chrome.tabs.create({url,active:false}),10000,'创建标签超时，未重复开页');s.owned=true;
+      tab=await bounded(chrome.tabs.create({url,active:false}),10000,'创建标签超时，未重复开页');s.owned=true;s.windowId=tab.windowId;
     }
     s.tab_id=tab.id;await setState(s);
   }
@@ -152,6 +171,7 @@ async function processJob(client,job) {
     main_title_count:data.main_title_count,title_strategy:data.title_strategy,field_status:data.field_status,
     available_sections:data.available_sections,background_only:true};
   if(data.status==='blocked_page') {
+    s.blocked=true;await setState(s);
     await report('blocked_page',evidence);
     await send('error',{error:'Amazon 商品页出现登录或验证，请正常人工完成后再试。'});return;
   }
@@ -172,11 +192,7 @@ async function processJob(client,job) {
   const current=await chrome.tabs.get(s.tab_id);
   if(current.discarded|| (current.pendingUrl&&canonical(current.pendingUrl)!==url)||canonical(current.url)!==url) {await send('error',{error:'采集结束时目标 ASIN 已变化'});return;}
   const ack=await send('ok',{url:data.url,...evidence,source:data.source,tab_reused:!s.owned});
-  // Never close a pre-existing tab. Close only the exact tab created for
-  // this successfully acknowledged task; leave failed pages for inspection.
-  if(ack.accepted && s.owned) {
-    try {const t=await chrome.tabs.get(s.tab_id);if(!t.active&&!t.pinned&&!t.pendingUrl&&canonical(t.url)===url) await chrome.tabs.remove(s.tab_id);}catch{}
-  }
+  if(ack.accepted) await cleanupAmazon(s);
   await chrome.storage.session.remove(STATE);
 }
 function canonicalDoubao(raw) {
@@ -348,6 +364,7 @@ async function poll() {
   if(busy || Date.now()<nextPoll) return;
   busy=true;nextPoll=Date.now()+1200;
   try {
+    await expireAmazon();
     const client=await clientId();
     let job=await post('/job',{client_id:client,protocol:2,image_protocol:1,draft_protocol:1,reply_protocol:1});
     // Once a job connects, poll it immediately and then at short intervals,

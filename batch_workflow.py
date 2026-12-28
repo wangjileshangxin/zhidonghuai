@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.7'
+VERSION='V1.12.8'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -967,7 +967,20 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
             row['navigation_intent']=True
             update(detail='已记录单次下一商品点击意图，正在等待新商品编号。')
         try:
-            new=ops.advance(pid,plan,seen,intent,stop)
+            for attempt in range(3):
+                try:
+                    new=ops.advance(pid,plan,seen,intent,stop)
+                    break
+                except RuntimeError as err:
+                    if (str(err)!='滚动前后没有足够的相同商品画面，不能确定下一排。'
+                        or attempt==2 or stop() or row.get('navigation_intent')
+                        or row.get('status') not in ('completed','skipped')):raise
+                    update(detail=f'换行未定位，回找当前商品 {pid}，第 {attempt+1}/2 次复核，不重做图片文案')
+                    time.sleep(.65)
+                    checkpoint()
+                    plan=ops.resume_boundary(out,stop)
+                    require(plan is not None and plan.product_id==pid,'当前商品编号未核实，停止换行。')
+                    checkpoint()
         except RuntimeError as exc:
             if not (isinstance(ops,NativeOps) and row.get('navigation_intent') and not stop()
                     and '下一商品红框与刚点击的位置不一致' in str(exc)):raise
