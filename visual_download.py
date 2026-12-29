@@ -1,5 +1,5 @@
 """Scheme B: guarded single-image download via visible tooltip and native mouse.
-No DOM, CDP, clipboard changes, new tab, resend, or ERP operation."""
+Fixed chats try the paired extension before native mouse actions."""
 import argparse, os, re, sys, time, ctypes
 from pathlib import Path
 import numpy as np
@@ -165,8 +165,17 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
             before=snapshot(folder)
             require(not any(v[0].suffix.lower() in TEMP_EXT for v in before.values()),'下载目录仍有未完成文件，暂停下载。')
             from deferred_images import result_observer
-            ob=result_observer(observer_factory,ctx,resume_target(ctx,a),fixed and not manual,out)
-            if fixed:ob.image_turn_token=token;ob.fixed_count=ctx['count']
+            def activate():
+                ob=result_observer(observer_factory,ctx,resume_target(ctx,a),fixed and not manual,out)
+                if fixed:ob.image_turn_token=token;ob.fixed_count=ctx['count']
+                return ob
+            if fixed and not manual:
+                from image_dom import collect
+                out.update(conversation_id=bound,conversation_binding='generation_record')
+                result=collect(ctx,None,bound,folder,before,out,save,wait,snapshot,activate=activate)
+                if result is not None:return result
+                out.update(mode='foreground_fallback',phase='foreground_fallback');save()
+            ob=activate()
             kind,cid=address_state(ob.address());require(kind=='chat' and cid and (not bound or cid==bound),'当前不是本批已绑定的豆包对话。请选中原任务编号 '+str(bound or '')+'，不要下载历史商品。')
             out.update(conversation_id=cid,conversation_binding='generation_record' if bound else 'operator_selected_current_chat',phase='locate_image');save()
             if ctx['count']>1:
@@ -243,7 +252,7 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
                 f2,o2=ob.frame(cid);v2=locate(f2)
                 require(o2==origin and ob.pointer()==pt and (not marker_mode or same_landmarks(info,v2)) and bool(tooltip_proof(f2,v2,point,templates)),'下载提示不稳定，未点击。')
                 require(snapshot(folder)==before,'悬停期间下载目录发生变化。')
-                out.update(phase='download_click',click_intent=True,visual=proof,click_point=pt);save()
+                out.update(method='mouse',phase='download_click',click_intent=True,visual=proof,click_point=pt);save()
                 ob.click_download(pt,cid)
                 out.update(phase='wait_new_file',status='click_dispatched_unverified');save()
                 src,raw,meta=wait(folder,before,{f['sha256'] for f in ctx['files']})

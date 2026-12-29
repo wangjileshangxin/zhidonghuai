@@ -284,7 +284,7 @@ class Observer(WindowsAdapter):
                         **({'local_transition_from':address_state(addr)[1]} if kind=='local' else {})}
         token=getattr(self,'image_turn_token',None);token=token if isinstance(token,str) else None
         v=inspect_frame(im,count,self.root/'generation_templates',force_marker=True) if token else inspect_frame(im,count,self.root/'generation_templates')
-        if token and cid and count>1 and v['state'] not in ('generating','chat_transition'):
+        if token and cid and count>=1 and v['state'] not in ('generating','chat_transition'):
             from image_dom import read_turn
             try:reply=read_turn(self.root,cid,token,count)
             except Exception as exc:reply={'status':type(exc).__name__}
@@ -352,7 +352,7 @@ def exact_result_sample(v):
     if proof.get('method')=='extension_images':
         return (v.get('state')=='completion_candidate' and v.get('current_turn_verified') is True
             and v.get('completion_evidence')=='extension_images' and type(proof.get('count')) is int
-            and 2<=proof['count']<=20 and bool(re.fullmatch('[0-9a-f]{20}',str(proof.get('token')))))
+            and 1<=proof['count']<=20 and bool(re.fullmatch('[0-9a-f]{20}',str(proof.get('token')))))
     ok=(proof.get('method')=='uia_footer' and proof.get('uia_matches')==1) or (
         proof.get('method') in ('ocr_exact_footer','ocr_exact_cached') and proof.get('ocr_matches')==1)
     return bool(ok and v.get('state')=='completion_candidate' and v.get('current_turn_verified') is True

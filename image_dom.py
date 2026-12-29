@@ -30,8 +30,9 @@ class Reader:
     if path!='/result':return 404,{}
     if b.get('status')=='ok' and (any(b.get(k)!=j[k] for k in ('cid','token','count','index')) or b.get('size')!=self.size):return 409,{}
     self.result=b;return 200,{}
-def read_turn(root,cid,token,count,index=-1):
+def read_turn(root,cid,token,count,index=-1,*,background=False):
     r=Reader(root,cid,token,count,index)
+    if background:r.job["background"]=True
     with HTTPServer(('127.0.0.1',PORT),handler(r,PORT)) as server:
         server.timeout=.25;start=time.monotonic()
         linked=None
@@ -43,7 +44,7 @@ def read_turn(root,cid,token,count,index=-1):
     if r.parts and v.get('status')=='ok':v['raw']=base64.b64decode(''.join(r.parts),validate=True)
     return v
 
-def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot):
+def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot,*,activate=None):
     from gallery_vision import tooltip
     from generation_watch import address_state
     import numpy as np
@@ -53,9 +54,23 @@ def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot):
     def guard():
         ob.guard();require(address_state(ob.address())==('chat',cid),'下载期间修图对话变化')
     for i in range(n):
-        guard()
-        q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i)
-        guard();require(q.get('status')=='ok','扩展未找到本批第%d张图：%s'%(i+1,q.get('status')))
+        q={}
+        if activate:
+            out.update(phase='background_read',background_index=i+1);save()
+            try:q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i,background=True)
+            except (OSError,ValueError) as exc:q={'status':type(exc).__name__}
+            q['background_read']=True
+            if q.get('status')!='ok' or not q.get('raw'):
+                reason=q.get('reason') or q.get('status')
+                out.setdefault('fallbacks',[]).append(dict(index=i+1,reason=reason));save()
+                require(reason not in ('ambiguous','changed','duplicate_marker','duplicate_source','reply_boundary','ambiguous_layers') and not str(reason).startswith('image_count_'),'本批网页图片归属不明确，未点击')
+                if not i:return None
+                if ob is None:ob=activate()
+                q={}
+        if not q:
+            guard()
+            q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i)
+            guard();require(q.get('status')=='ok','扩展未找到本批第%d张图：%s'%(i+1,q.get('status')))
         raw=q.get('raw');src=None
         if raw:
             meta=decode_image(raw)
@@ -88,11 +103,12 @@ def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot):
             before=snapshot(folder)
         require(meta['sha256'] not in hashes,'重复图或原图，停止回传')
         hashes.add(meta['sha256'])
-        target=ctx['job']/('scheme_b_result_%03d'% (i+1)+FORMATS[meta['format']])
+        target=ctx['job']/(('scheme_b_result' if n==1 else 'scheme_b_result_%03d'% (i+1))+FORMATS[meta['format']])
         if target.exists():require(target.read_bytes()==raw,'已有不同结果，未覆盖')
         else:
             with target.open('xb') as stream:stream.write(raw)
-        out['gallery_items'].append(dict(index=i+1,status='download_file_observed',download_file=str(target),metadata=meta,source_file=str(src) if src else 'extension',click_intent=bool(src)))
+        if n==1:out.update(download_file=str(target),metadata=meta,source_file=str(src) if src else 'extension')
+        out['gallery_items'].append(dict(method='mouse' if src else ('background' if q.get('background_read') else 'extension'),index=i+1,status='download_file_observed',download_file=str(target),metadata=meta,source_file=str(src) if src else 'extension',click_intent=bool(src)))
         out.update(downloaded_count=i+1);save()
     out.update(status='download_file_observed',phase='complete',actual_result_count_verified=True,finished_at=now());save()
     return out

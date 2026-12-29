@@ -1,6 +1,6 @@
 // Runs in the isolated world of the selected, paired Doubao chat only.
 async function imageTurn(job){
- const same=()=>location.protocol==='https:'&&['doubao.com','www.doubao.com'].includes(location.hostname)&&location.pathname.replace(/\/$/,'')==='/chat/'+job.cid&&document.visibilityState==='visible';
+ const same=()=>location.protocol==='https:'&&['doubao.com','www.doubao.com'].includes(location.hostname)&&location.pathname.replace(/\/$/,'')==='/chat/'+job.cid&&(job.background===true||document.visibilityState==='visible');
  const clean=s=>s.replace(/[\s\u200b\ufeff]/g,'').replace(/：/g,':');
  const excluded='[contenteditable=true],aside,nav,textarea,[data-message-author-role=user],[data-testid="attachment-image-card"],[data-testid="send_message"],[aria-hidden="true"]';
  const marker='本批完成:'+job.token;
@@ -56,7 +56,7 @@ async function imageTurn(job){
  const signature=arr=>arr&&arr.map(e=>e.currentSrc||e.src).join('\n');
  let imgs=find(),previous=signature(imgs);
  for(let attempt=0;attempt<24;attempt++){
-   if(pending&&same()&&pending.isConnected&&(lastMove!==diag.position||attempt%6===0)){
+   if(!job.background&&pending&&same()&&pending.isConnected&&(lastMove!==diag.position||attempt%6===0)){
      lastMove=diag.position;
      if(pending.loading==='lazy')pending.loading='eager';
      pending.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
@@ -72,7 +72,7 @@ async function imageTurn(job){
  if(job.index===-1)return {status:'ok',count:imgs.length};
  const i=job.index,el=imgs[i];
  if(!el)return {status:'no_image'};
- el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+ if(!job.background)el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
  await new Promise(r=>setTimeout(r,400));
  if(find()?.[i]!==el||!el.complete||!el.naturalWidth)return {status:'not_ready'};
  const rect=el.getBoundingClientRect(),src=el.currentSrc||el.src;
@@ -88,21 +88,22 @@ async function imageTurn(job){
      result.bytes=uri.split(',')[1];
     }
    }
-  }catch{}
+  }catch{result.reason='fetch_failed'}
  }
- if(!same()||find()?.[i]!==el)return {status:'changed'};
+ if(!same()||find()?.[i]!==el||(el.currentSrc||el.src)!==src)return {status:'changed'};
  const r=el.getBoundingClientRect();result.rect=[r.left,r.top,r.right,r.bottom];
+ if(!result.bytes&&!result.reason)result.reason=Math.max(el.naturalWidth,el.naturalHeight)<1000?'small_preview':'resource_unavailable';
  return result;
 }
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
- const tabs=(await chrome.tabs.query({active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
+ const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
  const base={reader:'dom-lazy-3',client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};
  const cur=await chrome.tabs.get(tabs[0].id);
- if(!cur.active||canonicalDoubao(cur.url)!==job.url)return;
+ if((!job.background&&!cur.active)||cur.pendingUrl||cur.windowId!==tabs[0].windowId||canonicalDoubao(cur.url)!==job.url)return post('/result',{...base,status:'changed'});
  const bytes=data.bytes||'';delete data.bytes;
  for(let i=0;i<bytes.length;i+=120000)await post('/progress',{...base,offset:i,chunk:bytes.slice(i,i+120000)});
  await post('/result',{...base,...data,size:bytes.length,token:job.token,cid:job.cid,index:job.index});
