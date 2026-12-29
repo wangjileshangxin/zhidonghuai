@@ -47,7 +47,7 @@ def _cards(gray, x, y, right, scale):
     return rows[0] if len(rows)==1 else []
 
 
-def inspect_frame(rgb, templates=ROOT/'send_templates', diagnostics=None):
+def inspect_frame(rgb, templates=ROOT/'send_templates', diagnostics=None,anchor=None):
     rgb=np.asarray(rgb,dtype=np.uint8);gray=cv2.cvtColor(rgb,cv2.COLOR_RGB2GRAY)
     H,W=gray.shape
     if diagnostics is None:diagnostics={}
@@ -59,7 +59,16 @@ def inspect_frame(rgb, templates=ROOT/'send_templates', diagnostics=None):
         nonlocal progress
         if rank>=progress:progress=rank;diagnostics.update(gate=gate,**kwargs)
     for s in (.65,.75,.85,.9,1.,1.1,1.15,1.25,1.4,1.5,1.75,2.):
-        a=_match(gray[y0:,:],refs['toolbar'],s)
+        if anchor:
+            ax,ay,scale=anchor
+            if abs(s-scale)>.12:continue
+            left=max(0,ax-round(20*s));top=max(y0,ay-round(36*s))
+            region=gray[top:ay+round(55*s),left:ax+round(72*s)]
+            a=_match(region,refs['toolbar'][:,:44],s)
+            if not a or a[0]<.9:continue
+            val,(xx,yy,ww,hh)=a
+            a=val,(xx+left,yy+top-y0,ww,hh)
+        else:a=_match(gray[y0:,:],refs['toolbar'],s)
         if a is None or a[0]<.85:
             note(1,'toolbar_not_matched',toolbar_score=round(a[0],3) if a else 0);continue
         score,(x,y,w,h)=a;y+=y0
@@ -182,6 +191,12 @@ class SendCheck:
     def observe(self,count):
         self.last_diagnostic={};self.scroll_candidate=None;self.last_preview=None
         rgb,origin=self.capture();v=inspect_frame(rgb,self.a.root/'send_templates',diagnostics=self.last_diagnostic)
+        if not v and self.image_turn_token and self.last_diagnostic.get('gate')!='ambiguous_send_buttons':
+            g=getattr(self.a,'last_composer_geometry',None)
+            if isinstance(g,dict) and tuple(g.get('screen_origin',()))==tuple(origin) and getattr(self.a,'cfg',{}).get('browser')=='edge':
+                x,y,w,h=g['toolbar_rect']
+                v=inspect_frame(rgb,self.a.root/'send_templates',diagnostics=self.last_diagnostic,anchor=(x,y,w/328))
+                if v:self.last_diagnostic['toolbar_locator']='composer_plus'
         # Retain only a bounded composer crop in memory; never save account,
         # sidebar, address bar, or the entire browser screenshot.
         if v:

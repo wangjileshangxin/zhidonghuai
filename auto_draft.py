@@ -41,6 +41,9 @@ def fixed_editor_idle(rgb,geometry,visual,v,templates):
     mic=score('mic');stop=score('stop')
     visual.update(local_mic_score=round(mic,3),local_stop_score=round(stop,3))
     if stop>=.86:return False
+    if visual.get('editor_control') in ('image_ready','chat_ready'):
+        visual['idle_evidence']=visual['editor_control']
+        return True
     if visual.get('editor_control')=='voice':
         visual['idle_evidence']='voice_control'
         return True
@@ -99,10 +102,14 @@ class AutoAdapter(PromptAdapter):
                     # when unfocused. Only focus the verified placeholder once;
                     # never clear/edit text or infer emptiness from the click.
                     self.guard();require(self.empty_address(),'固定豆包对话地址变化')
-                    self.click(pt);focused=True;obs['focus_recovery_clicked']=True
+                    if self.edge_input() is True:
+                        self.focus_for_paste(pt);obs['dom_focus']=True
+                    else:
+                        self.click(pt);obs['focus_recovery_clicked']=True
+                    focused=True
             time.sleep(min(.4,max(0,deadline-time.monotonic())))
         if self.fixed_idle_diagnostics and not self.fixed_idle_diagnostics[-1].get('idle_verified'):
-            raise RuntimeError('固定对话已定位，未核实语音输入按钮或仍在生成。未粘贴或发送，请查看 fixed_idle_diagnostics。')
+            raise RuntimeError('固定对话已定位，未核实输入栏空闲状态，请检查扩展是否已更新及页面是否仍在生成。未粘贴或发送，请查看 fixed_idle_diagnostics。')
         raise RuntimeError('固定豆包对话在30秒内未核实为空白且空闲的输入框；未清除、粘贴或发送，请检查草稿及生成状态')
     def composer_band(self,pt):
         """Read a bounded local region immediately above the verified composer."""
@@ -133,7 +140,18 @@ class AutoAdapter(PromptAdapter):
     def prepare_image_clipboard(self,ctx,paths):
         from clipboard_transfer import prepare
         return prepare(self,ctx,paths)
+    def edge_input(self):
+        return getattr(self,'cfg',{}).get('browser')=='edge' and bool(getattr(self,'fixed_chat_id',None))
+    def editor_action(self,action,prompt=''):
+        from task04_ads import _edge_extension
+        self.guard();require(self.empty_address(),'固定对话地址变化')
+        values=_edge_extension(self.root,self.h,editor_cid=self.fixed_chat_id,action=action,prompt=prompt)
+        self.guard()
+        require(isinstance(values,list) and len(values)==8 and values[-1]!='busy' and self.empty_address(),'网页编辑操作未确认，未重复输入')
     def focus_for_paste(self,pt):
+        if self.edge_input() is True:
+            self.editor_action('focus')
+            return dict(method='edge_dom_focus',mouse_click=False)
         from composer_focus import focus_input
         return focus_input(self,pt)
     def paste(self):
@@ -337,7 +355,11 @@ def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_f
             focus=a.focus_for_paste(pt);a.verify_text(text,seq)
             r.update(status='prompt_paste_intent',phase='prompt_paste',prompt_paste_intent=True,prompt_copied=True,prompt_source='saved_job_snapshot',copied_prompt_sha256=sha,copied_prompt_file=p.name,prompt_paste_status='intent_recorded',visual=visual)
             if isinstance(focus,dict):r['prompt_focus_proof']=focus
-            r=publish(ctx,r);persist(ctx,r,True);a.verify_text(text,seq);a.paste()
+            direct=isinstance(a,AutoAdapter) and a.edge_input()
+            r['prompt_input_method']='edge_insert_text' if direct else 'native_paste'
+            r=publish(ctx,r);persist(ctx,r,True);a.verify_text(text,seq)
+            if direct:a.editor_action('write',text)
+            else:a.paste()
             r.update(status='draft_input_dispatched_unverified',phase='await_send',prompt_paste_dispatched=True,prompt_paste_status='prompt_paste_dispatched_unverified',finished_at=now())
             # Save the existing draft before the separate Send check. Never retry an
             # attempted click, even when its outcome cannot be verified.

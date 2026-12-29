@@ -208,7 +208,7 @@ function canonicalDoubao(raw) {
 }
 // Never read body text, messages, history, or the clipboard.
 // A single visible focused editable in the main lower composer is required.
-function extractDoubaoDraft(geometryOnly=false) {
+function extractDoubaoDraft(geometryOnly=false,action='inspect',expectedUrl='',prompt='') {
   const base={url:location.href};
   const selector='textarea,[contenteditable="true"],[contenteditable="plaintext-only"]';
   function visible(e) {
@@ -235,6 +235,16 @@ function extractDoubaoDraft(geometryOnly=false) {
     const x=r.left+(parseFloat(css.paddingLeft)||0),y=r.top+(parseFloat(css.paddingTop)||0);
     const hit=document.elementFromPoint(x+90,y+12);
     if((visualViewport&&visualViewport.scale!==1)||!hit||!(e===hit||e.contains(hit)))return {...base,status:'covered'};
+    // Only inspect the compact composer, never the surrounding conversation.
+    let layout='',box=null;
+    for(let p=e.parentElement;p&&p!==document.body;p=p.parentElement){
+      const bounds=p.getBoundingClientRect();
+      if(bounds.height>innerHeight*.75||bounds.width>r.width+200)break;
+      const local=(p.innerText||'').replace(/\s+/g,'');
+      if(local.includes('图片生成')&&(/自动比例|Seedream|帮我写|PPT生成/.test(local))){
+        box=p;layout=/自动比例|Seedream/.test(local)?'image_ready':'chat_ready';break;
+      }
+    }
     // Read only control labels around the editor, never chat text.
     let voice=false,busy=false;
     for(const button of document.querySelectorAll('button,[role="button"],[aria-label],[title],[data-testid]')){
@@ -246,7 +256,22 @@ function extractDoubaoDraft(geometryOnly=false) {
       if(/停止生成|停止回答|中断生成|停止输出|stop[-_ ]?(generat|response|output)|stop_button/i.test(label))busy=true;
       if(!button.disabled&&button.getAttribute('aria-disabled')!=='true'&&/语音输入|语音转文字|麦克风|voice[-_ ]?input|microphone|dictation/i.test(label))voice=true;
     }
-    return {...base,status:'ok',geometry:[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom,busy?'busy':voice?'voice':'unknown']};
+    const shown=n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden';
+    if(box&&[...box.querySelectorAll('[aria-busy=true],[role=progressbar],[data-testid*=stop],button,[role=button]')].some(n=>shown(n)&&(n.matches('[aria-busy=true],[role=progressbar],[data-testid*=stop]')||/停止生成|停止回答|停止输出/.test(n.innerText||''))))busy=true;
+    if(action!=='inspect'){
+      const exact=()=>location.href.replace('https://www.doubao.com/','https://doubao.com/').replace(/\/$/,'')===expectedUrl&&document.hasFocus()&&document.visibilityState==='visible';
+      if(!exact()||busy||!['focus','write'].includes(action))return {...base,status:'blocked'};
+      e.focus({preventScroll:true});
+      const empty=()=>!(e.tagName==='TEXTAREA'?e.value:e.innerText).trim();
+      if(!exact()||document.activeElement!==e||!e.isConnected||!empty())return {...base,status:'not_focused'};
+      if(action==='write'){
+        if(!prompt||prompt.length>40000||!(/本批图号[：:]\s*[a-f0-9]{20}/.test(prompt)))return {...base,status:'blocked'};
+        document.execCommand('insertText',false,prompt);
+        const norm=s=>s.replace(/[\s\u200b\ufeff]/g,'');
+        if(!exact()||!e.isConnected||norm(e.tagName==='TEXTAREA'?e.value:e.innerText)!==norm(prompt))return {...base,status:'write_uncertain'};
+      }
+    }
+    return {...base,status:'ok',geometry:[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom,busy?'busy':voice?'voice':layout||'unknown']};
   }
   if(!document.hasFocus() || !(document.activeElement===e||e.contains(document.activeElement)))
     return {...base,status:'not_focused'};
@@ -415,7 +440,7 @@ async function poll() {
   try {
     await expireAmazon();
     const client=await clientId();
-    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,editor_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
+    let job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,editor_protocol:1,focus_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     // Once a job connects, poll it immediately and then at short intervals,
     // not just on the next alarm or a background content-script heartbeat.
     const deadline=Date.now()+95000;
@@ -437,7 +462,7 @@ async function poll() {
         if(job.kind==='edge_editor'){
           let status='changed',geometry=null;
           if(a&&a.url===job.url){
-            const frames=await chrome.scripting.executeScript({target:{tabId:a.id,frameIds:[0]},func:extractDoubaoDraft,args:[true]});
+            const frames=await chrome.scripting.executeScript({target:{tabId:a.id,frameIds:[0]},func:extractDoubaoDraft,args:[true,job.action||"inspect",job.url,job.prompt||""]});
             const data=frames.length===1&&frames[0].frameId===0&&frames[0].result;
             const b=await read();
             if(data&&b&&a.id===b.id&&a.win===b.win&&a.url===b.url&&canonicalDoubao(data.url)===a.url){
@@ -457,7 +482,7 @@ async function poll() {
         return;
       }
       await new Promise(resolve=>setTimeout(resolve,1500));
-      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,editor_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
+      job=await post('/job',{client_id:client,protocol:2,window_protocol:1,tabs_protocol:1,editor_protocol:1,focus_protocol:1,image_protocol:1,draft_protocol:1,reply_protocol:1});
     }
   } catch { /* No running workbench: stay idle, no page actions. */ }
   finally {busy=false;if(Date.now()>=nextPoll)nextPoll=0;}

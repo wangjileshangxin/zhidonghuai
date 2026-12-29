@@ -114,7 +114,8 @@ class WindowsAdapter:
                     s=local_screenshot(page,Path(td))
                     diag.update(stage='capture',capture=s.get('status'))
                     if s.get('status')=='saved_local_only':
-                        v=visual_check(Path(td)/s['filename'],[],s['screen_origin'],templates=self.root/'sunbrowser_templates')
+                        use_dom=getattr(self,'cfg',{}).get('browser')=='edge' and bool(getattr(self,'fixed_chat_id',None))
+                        v={'status':'edge_dom_first'} if use_dom else visual_check(Path(td)/s['filename'],[],s['screen_origin'],templates=self.root/'sunbrowser_templates')
                         try:pt=point_for(v,s['screen_origin'],(s['width'],s['height']))
                         except StageError:pt=None
                         diag.update(stage='visual',locator='template',visual_status=v.get('status'),placeholder_score=v.get('placeholder_score'),toolbar_score=v.get('toolbar_score'))
@@ -128,7 +129,7 @@ class WindowsAdapter:
                                 require(fresh.get('status')=='saved_local_only' and all(s[key]==fresh[key] for key in ('width','height','screen_origin')),'浏览器位置发生变化')
                                 s=fresh
                                 control='unknown'
-                                if isinstance(values,list) and len(values)==8 and values[-1] in ('voice','busy','unknown'):
+                                if isinstance(values,list) and len(values)==8 and values[-1] in ('voice','busy','unknown','image_ready','chat_ready'):
                                     values,control=values[:7],values[-1]
                                 pt,v=edge_geometry(values,s)
                                 diag.update(editor_right=round(values[5]*values[2]),editor_scale=values[2],editor_control=control)
