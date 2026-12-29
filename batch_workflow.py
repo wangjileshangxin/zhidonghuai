@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.22'
+VERSION='V1.12.23'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -261,8 +261,8 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
             require(c['product_id']==pid and c['job']==job.resolve() and c.get('fixed_chat_id') and c.get('image_turn_token'),'不是当前固定修图草稿')
             require(not any((job/name).exists() for name in IMAGE_ATTEMPTS[2:]),'已进入后续图片操作')
             a=load_state(c);m=read(marker(c));identity(c,m)
-            from auto_draft import retry_empty
-            if retry_empty(c,a):
+            from auto_draft import retry_empty,existing_ticket
+            if existing_ticket(c,a) or retry_empty(c,a):
                 return {'resume_empty_paste':True,'job_id':job.name,'product_id':pid,'count':c['count']}
             require(can_resume_send(a) and can_resume_send(m) and a.get('run_id')==m.get('run_id'),'未确认原草稿从未点击发送')
             require(all(r.get('fixed_chat_id')==c['fixed_chat_id'] and r.get('image_turn_token')==c['image_turn_token'] for r in (a,m)),'本批图号不符')

@@ -41,7 +41,7 @@ def inspect_attachments(rgb, placeholder_rect, toolbar_rect):
     # Evaluate first thumbnail in the known narrow range relative to toolbar.
     xs=range(max(0,tx-round(20*s)),min(W,tx+1))
     ys=sorted({int(b)+dy for b in border for dy in range(round(8*s),round(22*s)+1)})
-    sizes=sorted(set(round(k*s) for k in (56,58,60,62)))
+    sizes=sorted(set(round(k*s) for k in (52,54,56,58,60,62)))
     first=[]
     for y in ys:
         for x in xs:
@@ -57,7 +57,7 @@ def inspect_attachments(rgb, placeholder_rect, toolbar_rect):
     # Search each following contiguous thumbnail in order; a changed layout can undercount.
     for _ in range(30):
         choices=[]
-        for nx in range(cards[-1][0]+round(63*s),cards[-1][0]+round(74*s)+1):
+        for nx in range(cards[-1][0]+round(58*s),cards[-1][0]+round(74*s)+1):
             for ny in range(max(0,y-round(2*s)),y+round(2*s)+1):
                 for nw in sizes:
                     for nh in sizes:

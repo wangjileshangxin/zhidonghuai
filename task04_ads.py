@@ -19,6 +19,12 @@ def exe_matches(exe, cfg):
 
 def select_unique(windows,cfg):
     matches=[w for w in windows if w.get('class')=='Chrome_WidgetWin_1' and exe_matches(w.get('browser_exe'),cfg) and w.get('visible') and w.get('enabled') and w.get('hwnd') and w.get('pid')]
+    if cfg.get('browser')=='edge':
+        matches=list({w['hwnd']:w for w in matches if not w.get('auxiliary')}.values())
+        if len(matches)>1:
+            # Only use a unique normal Doubao window. Fixed chat IDs are still verified separately.
+            candidates=[w for w in matches if w.get('doubao_title')]
+            if len(candidates)==1:matches=candidates
     if len(matches)!=1 and cfg.get('browser')=='edge':
         raise RuntimeError(f'找到 {len(matches)} 个与设置路径匹配的 Microsoft Edge 窗口，请只保留一个 Edge 窗口，在里面打开修图和文案两个固定标签。')
     if len(matches)!=1:
@@ -34,7 +40,13 @@ def running_windows():
         try:
             if g.GetClassName(h)!='Chrome_WidgetWin_1' or not g.IsWindowVisible(h): return True
             pid=wp.GetWindowThreadProcessId(h)[1]
-            result.append({'hwnd':h,'pid':pid,'browser_exe':psutil.Process(pid).exe(),'class':g.GetClassName(h),'visible':True,'enabled':bool(g.IsWindowEnabled(h))})
+            aux=False;doubao=False
+            try:
+                aux=bool(g.GetWindow(h,4) or g.GetWindowLong(h,-20)&0x80)
+                title=g.GetWindowText(h)
+                doubao='豆包' in title and 'Microsoft Edge' in title
+            except Exception:pass
+            result.append({'auxiliary':aux,'doubao_title':doubao,'hwnd':h,'pid':pid,'browser_exe':psutil.Process(pid).exe(),'class':g.GetClassName(h),'visible':True,'enabled':bool(g.IsWindowEnabled(h))})
         except Exception: pass
         return True
     g.EnumWindows(visit,None)

@@ -321,12 +321,12 @@ def band_change(before,after):
     require(before.shape==after.shape and len(before.shape)==3,'输入区域尺寸变化。')
     return float((np.max(np.abs(before.astype('int16')-after.astype('int16')),axis=2)>25).mean())
 
-def unsent_attachment(ctx):
+def unsent_attachment(ctx,*,existing=False):
     """Only a finished upload check, with two matching pre-prompt records."""
     j=ctx['job']
     if not ctx.get('fixed_chat_id') or not ctx.get('image_turn_token'):return
     if any((j/k).exists() for k in ('generation.json','visual_download.json','erp_return',
-            'erp_submit.json','empty_paste_backup.json')) or any(j.glob('scheme_b_result*')):return
+            'erp_submit.json')) or (not existing and (j/'empty_paste_backup.json').exists()) or any(j.glob('scheme_b_result*')):return
     if not marker(ctx).is_file() or not state_path(ctx).is_file():return
     r=load_state(ctx)
     if (r!=read(marker(ctx)) or r.get('stage')!='auto_draft' or not r.get('finished_at')
@@ -338,7 +338,7 @@ def unsent_attachment(ctx):
     if any(r.get(k) is not False for k in ('prompt_copied','prompt_verified','erp_modified','remote_submitted',
             'generation_submitted','generation_submitted_by_program','return_authorized')):return
     if any(r.get(k) for k in ('send_intent','send_dispatched','program_clicked_send','send_origin','prompt_paste_intent',
-            'prompt_paste_dispatched','manual_submission_confirmed','retry_from_empty_run')):return
+            'prompt_paste_dispatched','manual_submission_confirmed')) or (not existing and r.get('retry_from_empty_run')):return
     for name in ('auto_draft_result.json','batch_paste_result.json','generation_result.json','visual_download_result.json'):
         p=ctx['root']/'data'/name
         if not p.exists():continue
@@ -350,6 +350,20 @@ def unsent_attachment(ctx):
                 and not later.get('send_dispatched') and later.get('run_id')!=r['run_id']):continue
             return
     return r
+
+def existing_ticket(ctx,old):
+    if not old or not old.get('run_id'):return False
+    data=ctx['root']/'data'
+    p=data/'batch_workflow_result.json'
+    if not p.is_file():return False
+    batch=read(p)
+    import re
+    uid=batch.get('run_id','')
+    if (batch.get('status')!='running' or batch.get('current_product_id')!=ctx['product_id']
+        or not re.fullmatch('[0-9a-f]{32}',uid)):return False
+    ticket=data/'attachment_confirmations'/(uid+'.json')
+    return (ticket.is_file() and not ticket.is_symlink() and read(ticket)==old
+            and unsent_attachment(ctx,existing=True)==old)
 
 def retry_empty(ctx,old):
     """Only one operator-authorized retry of a positively empty, unsent draft."""
@@ -386,7 +400,8 @@ def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_f
     ctx=load_job(Path(root));require(ctx['job'].name==job,'当前商品任务已改变。')
     with JobLock(ctx):
         old=load_state(ctx)
-        retry=auto_send and retry_empty(ctx,old)
+        adopt=auto_send and existing_ticket(ctx,old)
+        retry=auto_send and (adopt or retry_empty(ctx,old))
         if not retry and (old is not None or marker(ctx).exists()):
             # Never act again for an existing or uncertain batch. Old reports stay intact.
             out={**(old or report_base(ctx,uid)),'status':'existing_attempt_no_repeat','run_id':uid,'error':'该任务已存在粘贴记录，未重复上传；请保留原对话。','finished_at':now()}
@@ -404,53 +419,70 @@ def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_f
             fixed=role_id(ctx['root'],'image')
             require(fixed==ctx.get('fixed_chat_id'),'固定对话设置已改变；请重新准备修图任务，不使用旧提示词')
             if fixed:r.update(fixed_chat_id=fixed,image_turn_token=ctx['image_turn_token'])
-            a=adapter_factory(ctx['root']);a.open_fresh();pt,visual=a.preflight()
-            if isinstance(a.target,dict):r['browser_target']=dict(a.target)
-            r.update(phase='image_clipboard',visual=visual);write_json(ctx['root']/'data'/REPORT,r)
-            # Keep the real ERP file-copy clipboard if it still identifies
-            # these exact images; otherwise use the Shell's native IDataObject.
-            # Single-image jobs no longer change the file clipboard into a bitmap.
-            try:a.require_empty()
-            except Exception:
-                if not fixed:raise
-                pt,visual=a.require_fixed_idle()
-            if retry:
-                from clipboard_transfer import prepare
-                pt,visual=a.require_fixed_idle()
-                a.require_empty()
-                clip=prepare(a,ctx,paths,force_shell=True)
-                r['retry_from_empty_run']=old['run_id']
-            else:clip=a.prepare_image_clipboard(ctx,paths)
-            require(clip['source'] in ('zhiying_original_ole','windows_shell_ole') and len(clip['paths'])==ctx['count'] and 'CF_HDROP' in clip['formats'],'图片文件剪贴板未通过检查。')
-            seq=clip['sequence'];verify=lambda:a.verify_clipboard(clip['paths'],seq)
-            r.update(clipboard_count=len(paths),clipboard_format='CF_HDROP',clipboard_formats=clip['formats'],clipboard_source=clip['source'],clipboard_sequence=seq,clipboard_owner_pid=clip.get('owner_pid'),original_clipboard_reason=clip.get('original_clipboard_reason',''))
-            action=getattr(a,'fresh_page_action',None)
-            if isinstance(action,str):r['fresh_page_action']=action
-            verify();require(a.empty_address(),'豆包新对话地址变化，未粘贴图片。')
-            # UIA or a visible caret — a foreground browser HWND alone is not
-            # proof of the text field's focus. No key dispatch if the proof fails.
-            focus=a.focus_for_paste(pt);verify()
-            if retry:
-                require(retry_empty(ctx,load_state(ctx)) and load_state(ctx)==old,'旧任务已变化，不重复粘贴。')
-                a.preflight();a.require_empty()
-                require(a.empty_address(),'修图对话已变化，不粘贴。')
-                backup=ctx['job']/'empty_paste_backup.json'
-                write_json(backup,old);require(read(backup)==old,'未核实原草稿备份')
-            r.update(status='image_paste_intent',phase='image_paste',visual=visual,image_upload_possible=True)
-            if isinstance(focus,dict):r['image_focus_proof']=focus
-            r=publish(ctx,r);persist(ctx,r,True);armed=True
-            verify();a.paste()
-            r.update(status='image_paste_dispatched',paste_dispatched=True,phase='wait_composer_after_images');r=publish(ctx,r);persist(ctx,r,True)
+            if adopt:
+                a=adapter_factory(ctx['root'])
+                a.fixed_chat_id=fixed
+                require(a.edge_input(),'已有附件恢复仅支持固定 Edge 修图标签。')
+                if not a.empty_address():
+                    from fixed_dialogs import select_image
+                    select_image(a.root,a.target)
+                require(a.empty_address(),'请打开原修图对话。')
+                for key in ('clipboard_count','clipboard_format','clipboard_source','paste_dispatched'):
+                    r[key]=old[key]
+                r.update(phase='wait_composer_after_images',existing_attachment_run=old['run_id'],browser_target=dict(a.target))
+            else:
+                a=adapter_factory(ctx['root']);a.open_fresh();pt,visual=a.preflight()
+                if isinstance(a.target,dict):r['browser_target']=dict(a.target)
+                r.update(phase='image_clipboard',visual=visual);write_json(ctx['root']/'data'/REPORT,r)
+                # Keep the real ERP file-copy clipboard if it still identifies
+                # these exact images; otherwise use the Shell's native IDataObject.
+                # Single-image jobs no longer change the file clipboard into a bitmap.
+                try:a.require_empty()
+                except Exception:
+                    if not fixed:raise
+                    pt,visual=a.require_fixed_idle()
+                if retry:
+                    from clipboard_transfer import prepare
+                    pt,visual=a.require_fixed_idle()
+                    a.require_empty()
+                    clip=prepare(a,ctx,paths,force_shell=True)
+                    r['retry_from_empty_run']=old['run_id']
+                else:clip=a.prepare_image_clipboard(ctx,paths)
+                require(clip['source'] in ('zhiying_original_ole','windows_shell_ole') and len(clip['paths'])==ctx['count'] and 'CF_HDROP' in clip['formats'],'图片文件剪贴板未通过检查。')
+                seq=clip['sequence'];verify=lambda:a.verify_clipboard(clip['paths'],seq)
+                r.update(clipboard_count=len(paths),clipboard_format='CF_HDROP',clipboard_formats=clip['formats'],clipboard_source=clip['source'],clipboard_sequence=seq,clipboard_owner_pid=clip.get('owner_pid'),original_clipboard_reason=clip.get('original_clipboard_reason',''))
+                action=getattr(a,'fresh_page_action',None)
+                if isinstance(action,str):r['fresh_page_action']=action
+                verify();require(a.empty_address(),'豆包新对话地址变化，未粘贴图片。')
+                # UIA or a visible caret — a foreground browser HWND alone is not
+                # proof of the text field's focus. No key dispatch if the proof fails.
+                focus=a.focus_for_paste(pt);verify()
+                if retry:
+                    require(retry_empty(ctx,load_state(ctx)) and load_state(ctx)==old,'旧任务已变化，不重复粘贴。')
+                    a.preflight();a.require_empty()
+                    require(a.empty_address(),'修图对话已变化，不粘贴。')
+                    backup=ctx['job']/'empty_paste_backup.json'
+                    write_json(backup,old);require(read(backup)==old,'未核实原草稿备份')
+                r.update(status='image_paste_intent',phase='image_paste',visual=visual,image_upload_possible=True)
+                if isinstance(focus,dict):r['image_focus_proof']=focus
+                r=publish(ctx,r);persist(ctx,r,True);armed=True
+                verify();a.paste()
+                r.update(status='image_paste_dispatched',paste_dispatched=True,phase='wait_composer_after_images');r=publish(ctx,r);persist(ctx,r,True)
             def preview_progress(ev):
                 key=(ev.get('visible_thumbnail_count'),ev.get('upload_ui_clear'))
                 if key!=(r.get('preview_count'),r.get('preview_clear')):
                     r.update(preview_count=key[0],preview_clear=key[1])
-                    write_json(ctx['root']/'data'/REPORT,r)
+                    if not adopt:write_json(ctx['root']/'data'/REPORT,r)
             if isinstance(a,AutoAdapter):a.preview_progress=preview_progress
             pt,visual=a.wait_for_prompt(ctx['count']);r['post_image_visual']=visual
             require(visual.get('attachment_preview_verified') is True and visual.get('visible_thumbnail_count')==ctx['count'] and visual.get('upload_ui_clear') is True,'未核实全部图片缩略图及上传进度消失，保留图片剪贴板，不粘贴提示词。')
+            if adopt:
+                require(existing_ticket(ctx,old) and load_state(ctx)==old,'原附件任务变化，未写入。')
+                require(visual.get('attachment_source') in ('edge_dom','visual'),'附件未核实。')
+                backup=ctx['job']/('before_attachment_'+uid+'.json')
+                write_json(backup,old);require(read(backup)==old,'原草稿备份失败。')
             r.update(phase='verify_prompt_snapshot',preview_count=ctx['count'],preview_clear=True)
-            write_json(ctx['root']/'data'/REPORT,r)
+            if not adopt:write_json(ctx['root']/'data'/REPORT,r)
             # The count is visible UI evidence only, not proof of server upload.
             p=request_path(ctx,sha)
             if p.exists():require(p.read_bytes()==text.encode('utf-8'),'提示词快照变化。')
@@ -461,6 +493,9 @@ def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_f
                 r['pasted_text_sha256']=hashlib.sha256(text.encode('utf8')).hexdigest()
             pt,visual=a.preflight(timeout=4);a.verify_preview(ctx['count']);seq=a.set_text(text);a.verify_text(text,seq);pt,visual=a.preflight(timeout=4);a.verify_preview(ctx['count']);a.verify_text(text,seq);require(a.empty_address(),'豆包新对话地址变化。')
             focus=a.focus_for_paste(pt);a.verify_text(text,seq)
+            if adopt:
+                require(existing_ticket(ctx,old) and load_state(ctx)==old,'旧任务变化，未写入。')
+                armed=True
             r.update(status='prompt_paste_intent',phase='prompt_paste',prompt_paste_intent=True,prompt_copied=True,prompt_source='saved_job_snapshot',copied_prompt_sha256=sha,copied_prompt_file=p.name,prompt_paste_status='intent_recorded',visual=visual)
             if isinstance(focus,dict):r['prompt_focus_proof']=focus
             direct=isinstance(a,AutoAdapter) and a.edge_input()
@@ -475,6 +510,7 @@ def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_f
                 r=attempt_send(ctx,r,a,send_factory)
 
         except Exception as e:
+            if adopt and not armed:r['paste_dispatched']=False
             r.update(status='auto_draft_outcome_unverified' if armed else 'stopped_before_paste',error=str(e)[:400],finished_at=now())
         if 'a' in locals():
             for key in ('fixed_idle_diagnostics','attachment_observations','attachment_focus_events','paste_events','focus_proofs'):

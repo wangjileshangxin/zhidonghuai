@@ -283,7 +283,9 @@ function extractDoubaoDraft(geometryOnly=false,action='inspect',expectedUrl='',p
         const target=document.elementFromPoint(q.left+q.width/2,q.top+q.height/2);
         if(!target||!box.contains(target))return {state:'covered'};
         if(!im.closest(card)&&!/^blob:|^data:image\//.test(im.currentSrc||im.src)&&
-           !im.parentElement.querySelector('button,[aria-label*="删除"],[aria-label*="移除"]'))return null;
+           !im.parentElement.querySelector('button,[aria-label*="删除"],[aria-label*="移除"]')&&
+           !(q.width>=50&&q.width<=64&&Math.abs(q.width-q.height)<=3&&q.bottom>=r.top-45&&
+             q.left>=x-25&&q.top-scope.top<=30))return null;
         rects.push([q.left,q.top,q.width,q.height]);
       }
       rects.sort((a,b)=>Math.abs(a[1]-b[1])>5?a[1]-b[1]:a[0]-b[0]);

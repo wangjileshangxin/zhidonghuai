@@ -30,7 +30,7 @@ def _cards(gray, x, y, right, scale):
     boxes=[]
     for c in contours:
         a,b,w,h=cv2.boundingRect(c)
-        if not (54*scale<=w<=64*scale and 54*scale<=h<=64*scale and .9<=w/h<=1.1):continue
+        if not (51*scale<=w<=64*scale and 51*scale<=h<=64*scale and .9<=w/h<=1.1):continue
         patch=roi[b+max(1,round(5*scale)):b+h-max(1,round(5*scale)),a+max(1,round(5*scale)):a+w-max(1,round(5*scale))]
         if not patch.size or (patch<195).mean()<.035:continue
         boxes.append((a+left,b+top,w,h))
@@ -42,7 +42,7 @@ def _cards(gray, x, y, right, scale):
     for anchor in unique:
         if abs(anchor[0]-x)>16*scale:continue
         row=sorted([b for b in unique if abs(b[1]-anchor[1])<=5*scale],key=lambda b:b[0])
-        if row and row[0]==anchor and all(62*scale<=v[0]-u[0]<=75*scale for u,v in zip(row,row[1:])):
+        if row and row[0]==anchor and all(58*scale<=v[0]-u[0]<=75*scale for u,v in zip(row,row[1:])):
             if not any(row==old for old in rows):rows.append(row)
     return rows[0] if len(rows)==1 else []
 
