@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.18'
+VERSION='V1.12.20'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -286,6 +286,11 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
             for r in (a,m):
                 require(r.get('run_id')==uid and r.get('status')=='send_dispatched_unverified' and r.get('phase')=='await_generation' and all(r.get(k) is True for k in ('send_dispatched','prompt_paste_dispatched')) and (r.get('send_intent') is True or (r.get('send_origin')=='external_result_verified' and r.get('program_clicked_send') is False and len(r.get('external_turn_checks',[]))==2)) and not any(r.get(k) for k in ('return_authorized','manual_submission_confirmed','erp_modified')),'没有明确且一致的旧发送记录')
                 require(r.get('fixed_chat_id')==c['fixed_chat_id'] and r.get('image_turn_token')==c['image_turn_token'],'旧发送批号不符')
+            if not (job/'generation.json').exists() and a==m and not (job/'visual_download.json').exists():
+                # Interrupted after the durable send record. --resume checks the
+                # exact existing result in the background and never sends.
+                require(not any(job.glob('scheme_b_result*')),'旧批次有未核实的下载文件')
+                return {'resume_sent_generation':True,'job_id':job.name,'product_id':pid,'count':c['count'],'run_id':uid}
             g=read(job/'generation.json')
             require((g.get('job_id'),g.get('product_id'),g.get('count'),g.get('platform'),g.get('run_id'))==(job.name,pid,c['count'],c['platform'],uid),'旧生成报告身份不符')
             # If interrupted between verified completion and the first
@@ -343,7 +348,7 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
             return {'resume_saved_verification':True,'job_id':job.name,'product_id':pid,'count':c['count']}
         except Exception:
             pass
-    require(not uncertain,'本商品已有未完成或未核实的旧图片任务；请先使用原图片恢复按钮，禁止新建重复修图。任务：'+', '.join(uncertain[:3]))
+    require(not uncertain,'本商品已有未完成或未核实的旧图片任务。请点主界面的“恢复图片任务”，勿重复修图。任务：'+', '.join(uncertain[:3]))
     require(len(done)<=1,'本商品有多个已提交图片批次，无法确认应使用哪一批，请人工核对。')
     return done[0] if done else None
 
@@ -436,6 +441,95 @@ def _isolate(root,failed=None):
 class ParkedNotReady(BatchStopped):
     """The old job stays parked. No browser or ERP action was taken."""
 
+def blocked_pair(report):
+    """Read the two different roles, including V1.12.18's textual checkpoint."""
+    if not isinstance(report,dict) or report.get('stage')!='batch_workflow' or report.get('status')!='stopped':return
+    rows=report.get('products') or []
+    if not rows or not isinstance(rows[-1],dict) or rows[-1].get('status')!='stopped':return
+    cur=report.get('current_product_id')
+    if not product_id(cur) or cur!=rows[-1].get('product_id') or rows[-1].get('navigation_intent'):return
+    old=report.get('blocking_product_id')
+    if not old:
+        m=re.match(r'旧商品 ([0-9]{9}) 的图片任务未解决，当前商品 ([0-9]{9}) 未处理',str(report.get('error','')))
+        if not m or m[2]!=cur:return
+        old=m[1]
+    if product_id(old) and old!=cur:return old,cur
+
+def blocking_context(root,report):
+    """Text in a report can describe a problem, never authorize a file change."""
+    from image_stage import load_job
+    data=Path(root)/'data';pair=blocked_pair(report)
+    require(pair and read(data/REPORT)==report,'断点已更新，请刷新状态后再试。')
+    old,cur=pair
+    require((data/'task04a_result.json').is_file(),'旧任务已移出当前队列。请点“开始 / 继续全流程”核对断点。')
+    a=read(data/'task04a_result.json')
+    require(a.get('product_id')==old,'活动商品已改变，未移动任何任务。请刷新后继续。')
+    ctx=load_job(root);j=ctx['job']
+    require(ctx['product_id']==old and ctx.get('fixed_chat_id') and ctx.get('image_turn_token')
+            and ctx['platform']=='豆包' and 1<=ctx['count']<=20 and Path(a['job_folder'])==j,
+            '旧商品、图片目录或对话记录不一致。')
+    ids=re.findall(r'\d{8}-\d{6}-[0-9a-f]{8}-[0-9a-f]{12}',str(report.get('error','')))
+    expected=report.get('blocking_job_id')
+    require(j.name==expected if expected else ids==[j.name],'旧任务编号已变化或不唯一，未移动记录，请重新核对。')
+    require(not (data/'pending_image_switch.json').exists() and not (data/'deferred_images'/(old+'.json')).exists()
+            and not _held(root,old),'旧商品另有待切换或待回传记录，未覆盖。')
+    require(not (j/'review_results'/'.operation.lock').exists(),'旧任务仍有操作锁。请等任务结束后再试，不要删除锁文件。')
+    return ctx
+
+def blocker_note(ctx):
+    """Only inspect local reports. Do not assume which condition caused the stop."""
+    from auto_draft import unsent_attachment
+    j=ctx['job']
+    if unsent_attachment(ctx):
+        return '已执行图片粘贴，未确认上传成功。程序未写入提示词，未记录发送。请核对豆包中是否有手动发送或生成结果。'
+    for file,label in [('erp_submit.json','智赢提交'),('erp_return/return.json','图片回填'),
+                        ('visual_download.json','下载'),('generation.json','生成'),
+                        ('auto_draft.json','修图草稿'),('batch_paste_attempt.json','图片粘贴')]:
+        if not (j/file).is_file():continue
+        r=read(j/file)
+        require(r.get('product_id')==ctx['product_id'] and r.get('job_id')==j.name,'旧任务的步骤记录与商品编号不符。')
+        state=r.get('error') or r.get('send_error') or r.get('status') or '待核对'
+        return label+' · '+str(state)[:250]
+    return '仅找到原图准备记录，未核实发送状态。'
+
+def park_blocker(root,report,ctx,*,unsent=False):
+    """Archive the active pointer last. The original job and batch remain intact."""
+    from deferred_images import reports
+    root=Path(root);data=root/'data';old,cur=blocked_pair(report)
+    require(blocking_context(root,report)==ctx,'旧商品任务已变化，未暂存。')
+    from auto_draft import unsent_attachment
+    blocker_note(ctx)
+    draft=unsent_attachment(ctx) if unsent else None
+    require(not unsent or draft,'没有可核实的未发草稿。请查看旧任务详情。')
+    prior=reports(data);j=ctx['job']
+    require(not (data/'skipped_products').is_symlink(),'暂存目录异常。')
+    slot=data/'skipped_products'/old
+    require(not slot.is_symlink(),'该商品暂存目录异常。')
+    slot.mkdir(exist_ok=True,parents=True)
+    key=uuid.uuid4().hex
+    backup=slot/('hold_'+key)
+    backup.mkdir()
+    if draft:
+        write_json(backup/'draft.json',draft)
+        require(read(backup/'draft.json')==draft,'未能备份未发草稿。')
+    for name,obj in [('checkpoint',report),('active',prior)]:
+        write_json(backup/(name+'.json'),obj)
+        require(read(backup/(name+'.json'))==obj,'旧记录备份失败，未切换任务。')
+    for filename in ('original_run.json','reason.json'):
+        p=slot/filename
+        require(not p.is_symlink(),'旧暂存记录路径异常。')
+        if p.exists():(backup/filename).write_bytes(p.read_bytes())
+    why=dict(product_id=old,job_id=j.name,reason='operator_parked',at=now(),count=ctx['count'],
+             previous_batch=report['run_id'],continue_product=cur,backup=backup.name,unsent_confirmed=bool(draft))
+    write_json(slot/'original_run.json',prior['task03e6_run'])
+    write_json(slot/'reason.json',why)
+    require(read(slot/'reason.json')==why and read(slot/'original_run.json')==prior['task03e6_run']
+            and blocking_context(root,report)==ctx and reports(data)==prior,'记录已变化，未移动旧任务。')
+    require(not draft or draft==unsent_attachment(ctx),'草稿记录已变化，未移动旧任务。')
+    (data/'task04a_result.json').rename(slot/('task04a_'+key+'.json'))
+    if draft:write_json(backup/'parked.json',why)
+    return backup
+
 
 def _retry_candidate(root,pid):
     """Check a parked task without changing any active pointers."""
@@ -448,9 +542,11 @@ def _retry_candidate(root,pid):
     j=Path(a['job_folder']);cid=_fixed_image(data)
     require(cid and cid==a.get('fixed_chat_id') and pid==a['product_id']==why['product_id'] and
             j.name==why['job_id'] and a.get('image_turn_token') and not j.is_symlink(),'原对话或商品归档不一致')
-    require(why.get('reason') in ('generation_failed','partial_download','dialog_changed'),'旧回传凭据未通过，不重复导入')
+    manual=why.get('reason')=='operator_parked'
+    require(manual or why.get('reason') in ('generation_failed','partial_download','dialog_changed'),'旧回传凭据未通过，不重复导入')
     require(not (data/'pending_image_switch.json').exists() and not (data/'deferred_images'/(pid+'.json')).exists(),'存在待核实的任务切换或回传')
-    require(not any((j/k).exists() for k in IMAGE_ATTEMPTS[4:]),'已进入智赢回传或提交，禁止重复操作')
+    require(not (j/'review_results'/'.operation.lock').exists(),'任务仍有操作锁')
+    require(manual or not any((j/k).exists() for k in IMAGE_ATTEMPTS[4:]),'已进入智赢回传或提交，禁止重复操作')
     # The active originals may already belong to another product. Only use
     # the exact archived preparation and original report for this same job.
     def originals():
@@ -467,8 +563,13 @@ def _retry_candidate(root,pid):
     require(original,'找不到本批原图归档报告，不重新发送')
     c=_validated_job(root,a,original,read(data/'config.json'),active=True)
     require(j==c['job'] and 1<=c['count']<=20 and c['platform']=='豆包','原任务路径或平台不一致')
-    g=read(j/'generation.json')
+    g=read(j/'generation.json') if not manual or (j/'generation.json').exists() else None
     d=read(j/'visual_download.json') if (j/'visual_download.json').exists() else None
+    if manual:
+        key=why.get('backup','')
+        require(re.fullmatch('hold_[a-f0-9]{32}',key) and read(slot/key/'active.json')==
+                dict(task04a_result=a,task03e6_run=original),'旧商品暂存记录不符，保留原任务。')
+        return saved[0],a,original,why,g,d
     if why['reason']=='partial_download':
         from image_dom import checked_prefix
         require(d and why.get('downloaded_count')==d.get('downloaded_count') and why.get('count')==c['count'] and _gallery_retry(g,d),
@@ -504,12 +605,20 @@ def _restore_parked(ops,pid,progress):
     try:
         write_json(src,original);write_json(dest,a)
         c=load_job(root)
-        old=image_history(root,pid,allow_current_sent=True)
-        require(old and (old.get('resume_gallery') if d else old.get('resume_sent_generation'))
-                and old['run_id']==g['run_id'] and old['job_id']==c['job'].name==why['job_id'],
-                '不能核实原发送记录，不新建任务')
-        require(read(saved)==a and read(dest)==a and read(src)==original and read(c['job']/'generation.json')==g
-                and (not d or read(c['job']/'visual_download.json')==d),'恢复期间任务发生变化')
+        manual_retry=why.get('reason')=='operator_parked' and why.get('unsent_confirmed') is True
+        old=image_history(root,pid,allow_current_sent=True,allow_current_unsent=manual_retry)
+        require(old and old['job_id']==c['job'].name==why['job_id'],'不能核实旧任务，不新建任务')
+        if why.get('reason')=='operator_parked':
+            require((manual_retry and old.get('resume_empty_paste')) or any(old.get(k) for k in ('resume_gallery','resume_sent_generation','resume_downloaded_return','resume_saved_verification'))
+                    or confirmed_image(old,pid,c['job'].name,c['count']),'暂存任务尚未核实，保留记录，不重发。')
+        else:
+            require((old.get('resume_gallery') if d else old.get('resume_sent_generation'))
+                    and old['run_id']==g['run_id'],'不能核实原发送记录，不新建任务')
+        def current_record(name):
+            p=c['job']/name
+            return read(p) if p.exists() else None
+        require(read(saved)==a and read(dest)==a and read(src)==original and current_record('generation.json')==g
+                and current_record('visual_download.json')==d,'恢复期间任务发生变化')
         saved.rename(backup/saved.name)
     except errors as exc:
         require(reports(data) in (before,dict(task04a_result=active,task03e6_run=original),
@@ -518,7 +627,7 @@ def _restore_parked(ops,pid,progress):
         if active is None:dest.unlink(missing_ok=True)
         else:write_json(dest,active)
         raise ParkedNotReady('本轮无法续接原批次，保留原任务：'+str(exc)) from exc
-    progress(phase='image_history',job_id=old['job_id'],detail='重新排队 '+pid+'，仅续接原批次，不重发')
+    progress(phase='image_history',job_id=old['job_id'],detail='已核实未发草稿，重新准备原图 '+pid if old.get('resume_empty_paste') else '重新排队 '+pid+'，仅续接原批次，不重发')
     return old
 
 
@@ -680,6 +789,7 @@ def _skip_reason(root,pid,phase,exc):
 
 def _prepare_queue(ops,pid,progress):
     from deferred_images import prepare,PreviousDownloadBlocked
+    from image_stage import StageError
     try:
         prepare(ops,pid,progress,image_history,protect_other_active_draft)
     except PreviousDownloadBlocked as exc:
@@ -687,22 +797,29 @@ def _prepare_queue(ops,pid,progress):
         require(product_id(old) and old!=pid,'旧任务归属不明，保留断点。')
         ops.verify_product(pid)
         reason=_park_download(ops.root,old,blocked_job=exc.job)
+        if not reason:
+            progress(phase='image_history',blocking_product_id=old,blocking_job_id=Path(exc.job).name,
+                     blocking_reason='旧商品图片下载状态未核实',detail='等待核对旧商品 '+old)
         require(reason,'旧商品 '+old+' 未能安全隔离。请核对该任务的 generation.json 和 visual_download.json，当前商品 '+pid+' 未导入旧图。')
         progress(phase='image_history',isolated_previous_id=old,isolated_previous_reason=reason,
                  detail='已隔离旧商品 '+old+'，重新核对当前商品 '+pid)
         ops.verify_product(pid)
         prepare(ops,pid,progress,image_history,protect_other_active_draft)
         ops.verify_product(pid)
-    except RuntimeError as exc:
+    except (RuntimeError,StageError) as exc:
         msg=str(exc)
-        if not msg.startswith(('本商品已有未完成','商品 ','旧批次未完成','generation_watch.py 停止','固定对话或本批图号与归档不一致')):raise
+        if not msg.startswith(('本商品已有未完成','商品 ','旧批次未完成','generation_watch.py 停止','固定对话或本批图号与归档不一致',
+                '旧任务已进入回传','旧任务未确认发送','旧批次图号未核实')):raise
         if any(k in msg for k in ('请求停止','用户停止','操作员停止','窗口不存在','浏览器未启动')):raise
         path=Path(ops.root)/'data'/'task04a_result.json'
         if not path.exists():raise
         old=read(path).get('product_id')
         if not product_id(old) or old==pid:raise
         if not (_park_download(ops.root,old) or _isolate(ops.root,old)==old):
-            raise BatchStopped('旧商品 '+old+' 的图片任务未解决，当前商品 '+pid+' 未处理，不计跳过。'+msg) from exc
+            job=Path(read(path)['job_folder']).name
+            progress(phase='image_history',blocking_product_id=old,blocking_job_id=job,
+                     blocking_reason=msg[:600],detail='等待处理旧商品 '+old)
+            raise BatchStopped('旧商品 '+old+' 的图片任务未解决，当前商品 '+pid+' 未处理。请点“暂存旧任务并继续”或“恢复旧任务”。') from exc
         ops.verify_product(pid)
         progress(phase='image_history',detail='旧商品 '+old+' 生成未确认，已移出本轮，继续 '+pid)
         prepare(ops,pid,progress,image_history,protect_other_active_draft)
@@ -790,7 +907,7 @@ class NativeOps:
         self.verify_old_images(pid,old)
         return {**old,'reused_saved_image':True,'current_image_count_only_verified':True}
 
-    def image(self,pid,progress,*,retake=None):
+    def image(self,pid,progress,*,retake=None,recover_job=None):
         from workflow_integrated import run
         from image_stage import load_job
         from return_handoff import prepare_automatic
@@ -802,6 +919,9 @@ class NativeOps:
         progress(phase='image_history',detail='核对商品 '+pid+' 的图片记录',elapsed=0)
         old=(_restore_parked(self,pid,progress) if _held(self.root,pid)
              else image_history(self.root,pid,allow_current_unsent=True,allow_current_sent=True))
+        if recover_job:
+            require(retake is None and old and old.get('job_id')==recover_job,
+                    '没有可安全续接的旧批次。保留原记录，未新建任务。')
         if retake is not None:
             from image_dom import read_turn
             prior=load_job(self.root)
@@ -1489,15 +1609,63 @@ def run_batch(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None):
         if isinstance(ops,NativeOps):ops=None
     return result
 
+def handle_blocker(root,uid,action,parent,limit,ops=None):
+    """Called with the batch lock. Keep the parent navigation checkpoint intact."""
+    root=Path(root);data=root/'data'
+    require(re.fullmatch('[a-f0-9]{32}',uid) and re.fullmatch('[a-f0-9]{32}',parent)
+            and action in ('park','recover','unsent'),'操作参数无效。')
+    folder=data/'image_action_history'/uid;folder.mkdir(parents=True)
+    result=dict(stage='image_blocker',run_id=uid,parent=parent,action=action,status='running',started_at=now())
+    def progress(**values):
+        result.update(values);write_json(folder/'report.json',result)
+    try:
+        report=read(data/REPORT)
+        require(report.get('run_id')==parent and report.get('limit')==limit and type(limit) is int
+                and limit>=0 and blocked_pair(report),'断点或数量已变化，请刷新状态。')
+        old,cur=blocked_pair(report)
+        progress(product_id=old,current_product_id=cur,detail='核对旧商品和智赢当前编号')
+        ctx=blocking_context(root,report)
+        ops=ops or NativeOps(root,folder)
+        ops.preflight()
+        target=old if action=='recover' else cur
+        try:ops.verify_product(target)
+        except Exception as exc:
+            raise BatchStopped('请先在智赢打开商品 '+target+'，关闭弹窗后再试。未切换任务。'+str(exc)) from exc
+        require(ctx==blocking_context(root,report),'旧批次已变化，未操作。')
+        if action in ('park','unsent'):
+            path=park_blocker(root,report,ctx,unsent=action=='unsent')
+            progress(backup=str(path),detail='已暂存 '+old+'，即将从 '+cur+' 继续')
+        else:
+            job=ctx['job'].name
+            try:history=image_history(root,old,allow_current_sent=True,allow_current_unsent=True)
+            except BatchStopped as exc:
+                raise BatchStopped('旧商品 '+old+' 暂无可安全恢复的步骤。'+blocker_note(ctx)+
+                        ' 如要继续本批，请在智赢切回 '+cur+'，点“暂存旧任务并继续”。') from exc
+            require(history and history.get('job_id')==job,'旧批次不唯一或没有可续接步骤，未重发。')
+            im=ops.image(old,progress,recover_job=job)
+            require(confirmed_image(im,old,job,ctx['count']),'尚未核实旧商品保存结果。')
+            progress(detail='旧商品 '+old+' 图片已核实，请在智赢切回 '+cur+' 后点开始 / 继续全流程。')
+        progress(status='completed',finished_at=now())
+        if action=='recover':write_json(data/'image_action_history'/(parent+'_resolved.json'),result)
+    except Exception as exc:
+        progress(status='stopped',finished_at=now(),error=str(exc)[:750])
+    return result
+
 def main():
     from workbench_visibility import InstanceLock
     if os.name=='nt':
         import ctypes
         try:ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:pass
-    p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);p.add_argument('--detail');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);p.add_argument('--detail')
+    p.add_argument('--blocker',choices=('park','recover','unsent'));p.add_argument('--parent');a=p.parse_args()
     try:
         with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
+            if a.blocker:
+                require(not a.detail and a.parent,'不可与单件处理同时运行。')
+                action=handle_blocker(ROOT,a.run_id,a.blocker,a.parent,a.limit)
+                if action['status']!='completed':return 2
+                if a.blocker=='recover':return 0
             r=_run_batch_once(ROOT,a.run_id,1,manual_pid=a.detail) if a.detail else run_batch(ROOT,a.run_id,a.limit)
         return 0 if r['status'] in ('completed','visible_boundary','operator_stopped') else 2
     except Exception as e:

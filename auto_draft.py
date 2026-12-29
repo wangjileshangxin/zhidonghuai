@@ -306,11 +306,53 @@ def band_change(before,after):
     require(before.shape==after.shape and len(before.shape)==3,'输入区域尺寸变化。')
     return float((np.max(np.abs(before.astype('int16')-after.astype('int16')),axis=2)>25).mean())
 
+def unsent_attachment(ctx):
+    """Only a finished upload check, with two matching pre-prompt records."""
+    j=ctx['job']
+    if not ctx.get('fixed_chat_id') or not ctx.get('image_turn_token'):return
+    if any((j/k).exists() for k in ('generation.json','visual_download.json','erp_return',
+            'erp_submit.json','empty_paste_backup.json')) or any(j.glob('scheme_b_result*')):return
+    if not marker(ctx).is_file() or not state_path(ctx).is_file():return
+    r=load_state(ctx)
+    if (r!=read(marker(ctx)) or r.get('stage')!='auto_draft' or not r.get('finished_at')
+        or r.get('status')!='auto_draft_outcome_unverified' or r.get('phase')!='wait_composer_after_images'
+        or r.get('fixed_chat_id')!=ctx['fixed_chat_id'] or r.get('image_turn_token')!=ctx['image_turn_token']
+        or not r.get('run_id') or r.get('paste_dispatched') is not True
+        or r.get('clipboard_source') not in ('zhiying_original_ole','windows_shell_ole')
+        or r.get('clipboard_format')!='CF_HDROP' or r.get('clipboard_count')!=ctx['count']):return
+    if any(r.get(k) is not False for k in ('prompt_copied','prompt_verified','erp_modified','remote_submitted',
+            'generation_submitted','generation_submitted_by_program','return_authorized')):return
+    if any(r.get(k) for k in ('send_intent','send_dispatched','program_clicked_send','send_origin','prompt_paste_intent',
+            'prompt_paste_dispatched','manual_submission_confirmed','retry_from_empty_run')):return
+    for name in ('auto_draft_result.json','batch_paste_result.json','generation_result.json','visual_download_result.json'):
+        p=ctx['root']/'data'/name
+        if not p.exists():continue
+        later=read(p)
+        if later.get('job_id')==j.name and later!=r:
+            if (name=='auto_draft_result.json' and later.get('stage')=='auto_draft'
+                and later.get('status') in ('checking','stopped_before_paste')
+                and later.get('paste_dispatched') is False and not later.get('send_intent')
+                and not later.get('send_dispatched') and later.get('run_id')!=r['run_id']):continue
+            return
+    return r
+
 def retry_empty(ctx,old):
     """Only one operator-authorized retry of a positively empty, unsent draft."""
     job=ctx['job']
     if not old or not ctx.get('fixed_chat_id') or not ctx.get('image_turn_token'):return False
     if any((job/k).exists() for k in ('empty_paste_backup.json','generation.json','visual_download.json','erp_return','erp_submit.json')):return False
+    # A confirmed parked draft may be reloaded only for the same original job.
+    # execute() validates the live conversation and backs up before pasting.
+    slot=ctx['root']/'data'/'skipped_products'/ctx['product_id']
+    if (slot/'reason.json').is_file():
+        why=read(slot/'reason.json')
+        if why.get('reason')=='operator_parked' and why.get('job_id')==job.name:
+            import re
+            key=why.get('backup','')
+            return bool(why.get('unsent_confirmed') is True and re.fullmatch('hold_[a-f0-9]{32}',key)
+                        and why.get('product_id')==ctx['product_id'] and not (slot/key).is_symlink()
+                        and (slot/key/'parked.json').is_file() and read(slot/key/'parked.json')==why
+                        and read(slot/key/'draft.json')==old==unsent_attachment(ctx))
     ticket=ctx['root']/'data'/'empty_paste_retry'/(job.name+'.json')
     if not ticket.is_file() or not marker(ctx).is_file():return False
     identity(ctx,old)

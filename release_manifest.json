@@ -1,5 +1,5 @@
 {
-  "version": "V1.12.18",
+  "version": "V1.12.20",
   "files": {
     "CHANGELOG_LEGACY.txt": "0f1cf2e601400436481bfdf4e8d0874e27e3f9d504ef0b716150500f9b1ef7be",
     "PROJECT_MAP.md": "c9216ff59440b8f04701f1d011c4516bfae61b46ddca19fc3c88b3a474705c58",
@@ -15,11 +15,11 @@
     "amazon_dom_extension/worker.js": "513ce96a57e3b0de2748daecdc700b4ec79cfb202de07900345b785c40445cf5",
     "amazon_source_archive.py": "ae79907bce9fbd200641910df986f63c75f460e3bc662961bee17fbe7a10842d",
     "attachment_check.py": "2e8cf89c93fc57c98a93c3c131971938bb5fd744c2c4417254154d84c296ae1e",
-    "auto_draft.py": "237e6d625d564d35e58b1360a5178dab7d8974ee43bf7051228dc5eb1d9e20b9",
+    "auto_draft.py": "39f86eb09106eb9766e7eafdf56184e833a8fca6ee586fa87125fd1e2cc9eb6b",
     "auto_send.py": "c403cf526fa952e926974d4cf9ad1ba7bf3008b5fbe684cb0bf8aa6c083814a2",
     "batch_checkpoint_recovery.py": "47f53c58a936c33b4cf437e95711039571209ffe2149c2e8213e9a98ac92fd28",
     "batch_paste.py": "47b1fe35b1078b48526bde992efc5e2304c454fc51b9bd76111d94a27f1ab8a7",
-    "batch_workflow.py": "309ed85b1645941febce4c6a8257ed38dc8b9bc235bb3c0fabc541eddab449be",
+    "batch_workflow.py": "8c67830dd5410c10e9759cf38794a7a118f36e9403818940f10a9600abad9d6b",
     "check_before_test.bat": "15d862e1a8f7e623982c0d0dde22e21aa26bbfee6689960ddb7e8b88d0eae095",
     "clipboard_transfer.py": "03bd74714e492cd3af57f05367413afd95e367b355e6a6327c49a1cfe02b5f81",
     "composer_focus.py": "b35abf84d94765e42e0f021181785b83dddd07558f52e1759fc9024351298120",
@@ -233,7 +233,7 @@
     "visual_download.py": "ed936703b959bb8b3842339985acdb41a5596cf104ef3fa36db1656484d52d3c",
     "workbench_visibility.py": "8c51696b53506a75fc8b7c02c16bfe107966d4964d817c894545d5e2510fe08c",
     "worker.py": "14df823320a1b8cc909798e21fa4a775146db0625716add6ef7cfbf9adc903c0",
-    "workflow_console.py": "bc8ba5cccb91c84d0b35b4c57cdd072b2e5366bc27fd0f1fe1d9f6412504834f",
+    "workflow_console.py": "eae0eb85fa30cb0523fabba5ca59fdf72779234d427e88bbfecf6a66e6b08268",
     "workflow_integrated.py": "de49b47b72f419aed8daf2eb2a42308f55bfe97a750b36a653a5a148c4015a81",
     "test_navigation_v106.py": "abd377d977eeb0d267cfee11efb985b591cc1a3eb0d3fff6fcba27e055aad783",
     "original_mirror.py": "f9727d2e43d2fcc3665e77de3ba44e3a9b661bdc49b58723f7be26834af4d3d2",
@@ -242,6 +242,7 @@
     "image_dom.py": "8e826a5b59e105acab357e6f43f10ac357c546a41e364067e6471f81284ccb93",
     "amazon_dom_extension/images.js": "e2abfc9ee768a8abfdc5f26068f4240262ca32fd3dd85515c3dfb2184a460d3a",
     "deferred_images.py": "32a97fe3794d8fa5510f3d8414b0d332c536ae3cd40e202b3c96033894d7ac30",
-    "pair_zy.py": "3788d26dce96688f3fd8bb77fb8a167e720533b65f9b787dccdd45d0801d7f70"
+    "pair_zy.py": "3788d26dce96688f3fd8bb77fb8a167e720533b65f9b787dccdd45d0801d7f70",
+    "zy_diagnostics.py": "08ae6a0e870e1bdb3f2a90fc23bad66a395a5f4ebd282f4649405e13ed6d744f"
   }
 }
