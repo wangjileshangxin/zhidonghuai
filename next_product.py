@@ -1,5 +1,5 @@
-"""Conservative visible-grid navigation driven by the current red selection.
-No fixed desktop coordinates or partial card clicks.
+"""Visible-grid navigation driven by the current red selection.
+Only the anchor may be clipped. Click complete, observed cards only.
 """
 import time
 from dataclasses import dataclass
@@ -253,6 +253,72 @@ def tile_bytes(frame,card):
     im=frame.crop((x+6,y+6,x+w-6,y+h-6)).convert('RGB')
     return hashlib.sha256(im.tobytes()).hexdigest()
 
+def blue_price(frame,c):
+    """Look for the short blue glyph run at the leading edge of a price band."""
+    import numpy as np
+    y=c.y+c.h
+    if y<0 or frame.height-y<15:return False
+    a=np.asarray(frame.crop((c.x,y,c.x+c.w,min(frame.height,y+round(c.h*.20)))).convert('RGB'),dtype='int16')
+    r,g,b=a.transpose(2,0,1)
+    mask=(b>=115)&(b-r>=68)&(b-g>=50)&(r<139)
+    rows,cols=np.where(mask)
+    if len(cols)<26:return False
+    w,h=int(cols.max()-cols.min()+1),int(rows.max()-rows.min()+1)
+    if not (cols.min()<=max(5,c.w*.045) and .15*c.w<=w<=.72*c.w and
+            .04*c.h<=h<=.16*c.h and .08<len(cols)/(w*h)<.74):return False
+    # Reject single blue bars/icons, even when they are left aligned.
+    strokes=(mask.sum(axis=0)>=2).astype('int8')
+    return int((np.diff(np.r_[0,strokes,0])==1).sum())>=3
+
+def clipped_row(frame,anchor):
+    """Recognize the two-column EGallery after the top of the selected row scrolls out.
+    The right-hand U and its grey peer must both terminate above the next row.
+    """
+    import numpy as np
+    w,h=anchor.w,anchor.h
+    if not (w>=90 and h>=75 and 2*w<frame.width<2.36*w and
+            w<=anchor.x<=w*1.24 and 0<=frame.width-anchor.x-w<=w*.26):return
+    a=np.asarray(frame.convert('RGB'),dtype='int16')
+    r,g,b=a.transpose(2,0,1)
+    red=(r>=217)&(g<=62)&(b<=62)
+    x=anchor.x
+    ends=np.flatnonzero(red[:,x:x+w].mean(axis=1)>.93)
+    if not len(ends) or ends[-1]-ends[0]>3:return
+    bottom=int(ends[-1])+1
+    if not max(12,.08*h)<=bottom<h:return
+    if not (red[:bottom,x:x+3].any(axis=1).mean()>.94 and
+            red[:bottom,x+w-3:x+w].any(axis=1).mean()>.94):return
+    # Edge must start at the exact selected column, not a red photo strip.
+    if red[bottom-1,x-3:x].any() or red[bottom-1,x+w:x+w+3].any():return
+    selection,cards=_outlines(frame,anchor,allow_missing=True)
+    if selection is not None:return
+    cards=[c for c in cards if abs(c.w-w)<=3 and abs(c.h-h)<=3]
+    left=[c for c in cards if c.x<=.10*w and .14*h<=c.y-bottom<=.90*h]
+    if len(left)!=1:return
+    target=left[0]
+    if not 2<=x-target.x-target.w<=.20*w:return
+    if any(c.y<target.y-4 for c in cards):return
+    other=[c for c in cards if abs(c.y-target.y)<=3 and abs(c.x-x)<=3]
+    if len(other)!=1 or target.y+target.h+15>frame.height:return
+    gray=(a.max(axis=2)-a.min(axis=2)<=35)&(a.min(axis=2)>=80)&(a.max(axis=2)<=222)
+    if gray[max(0,bottom-2):bottom+1,target.x:target.x+target.w].mean(axis=1).max()<.89:return
+    current=Card(x,bottom-h,w,h)
+    if not all(blue_price(frame,c) for c in (current,target,other[0])):return
+    if not similar_tile(frame,target,frame,target):return
+    return current,target,other[0]
+
+def matches_clipped_anchor(old,card,frame,visible):
+    """Compare only the visible bottom of the old product, never the whole moving grid."""
+    import numpy as np
+    if old.size!=frame.size or (card.x,card.w,card.h)!=(visible.x,visible.w,visible.h):return False
+    end=visible.y+visible.h
+    if card.y<0 or card.y+card.h>old.height or end<12:return False
+    def strip(im,c):
+        bottom=c.y+c.h
+        return np.asarray(im.crop((c.x+4,bottom-end,c.x+c.w-4,bottom-3)).convert('RGB'),dtype='int16')
+    d=np.abs(strip(old,card)-strip(frame,visible))
+    return d.mean()<=5 and (d>30).mean()<=.05
+
 @dataclass(frozen=True)
 class Plan:
     product_id:str
@@ -273,6 +339,7 @@ class GridNavigator:
         self._planned=None
         self._expected_neighbor=None
         self._price_proofs=set()
+        self._style_ready=None
     def _control(self,erp,aid,typ=None):
         erp.guard();g=erp.g;hs=[];g.EnumChildWindows(erp.h,lambda h,_:hs.append(h) or True,None)
         controls=[]
@@ -321,6 +388,15 @@ class GridNavigator:
 
     def _priced(self,frame,c):
         if frame.height-c.y-c.h<25 and self._price_key(frame,c) in self._price_proofs:return True
+        # The amount is not used to choose the item. On the known two-column
+        # layout, two aligned blue price bands are stronger than one OCR hit.
+        if 2*c.w<frame.width<2.36*c.w and blue_price(frame,c):
+            _,cards=_outlines(frame,c,allow_missing=True)
+            row=sorted([t for t in cards if abs(t.y-c.y)<=3 and abs(t.w-c.w)<=3
+                        and abs(t.h-c.h)<=3],key=lambda t:t.x)
+            if (len(row)==2 and c in row and row[0].x<=.10*c.w and
+                2<=row[1].x-row[0].x-row[0].w<=.20*c.w and
+                all(blue_price(frame,t) for t in row)):return True
         return self._price(frame,c)
 
     def _ensure_price(self,e,frame,c,stop):
@@ -560,10 +636,31 @@ class GridNavigator:
         offset=len(rows) if arrived else len(rows)-1
         self.page_index=offset//self.per_page+1;self.page_start=(self.page_index-1)*self.per_page
         self._check_page(e)
+        self._style_ready=None
+        prior=last.get('plan') or {}
+        if (not arrived and not last.get('navigation_intent') and not last.get('next_product_id')
+                and prior.get('product_id')==expected and prior.get('selected_hash')
+                and prior.get('selected') and self._right_column(len(rows))):
+            grid,frame=self._read(e)
+            anchor=Card(**prior['selected'])
+            if list(frame.size)==list(prior.get('size') or ()) and clipped_row(frame,anchor):
+                reference=self._prior_frame(checkpoint,prior)
+                # With no saved frame, bind the outline to the same original
+                # window, list control and detail ID. Never infer a new column.
+                same_view=(tuple(prior.get('window',()))==(e.h,e.pid) and
+                           prior.get('grid') and prior['grid'][0]==grid['hwnd'])
+                if reference is not None or same_view:
+                    plan=self._style_plan(e,grid,frame,anchor,reference)
+                    if plan:
+                        if prior.get('target_hash'):
+                            self._expect_neighbor(expected,prior['target_hash'],reference,Card(**prior['target']))
+                            self._verify_neighbor(plan,frame)
+                        self._check_page(e)
+                        self.progress(detail='断点仍在右列，已识别下排左侧商品，准备单击',navigation_mode='two_column_resume')
+                        return plan
         plan,frame=self._visible_plan(e,stop)
         self._check_page(e)
         require(self._ensure_price(e,frame,plan.selected,stop),'当前红框的价格尚未核实，未点击。')
-        prior=last.get('plan') or {}
         require(prior.get('product_id')==last['product_id'],'原导航记录商品编号不一致。')
         if arrived:
             want=last.get('arrival_hash') or prior.get('target_hash')
@@ -1073,6 +1170,41 @@ class GridNavigator:
         self._top(q,stop)
         return self._first(q,visited,stop,intent)
 
+    def _right_column(self,count):
+        position=count-self.page_start
+        return bool(self.per_page and 0<position<self.per_page and count<self.list_total and position%2==0)
+
+    def _style_plan(self,e,grid,frame,anchor,reference):
+        found=clipped_row(frame,anchor)
+        if not found:return
+        clipped,target,peer=found
+        if reference is not None and not matches_clipped_anchor(reference,anchor,frame,clipped):return
+        plan=Plan(e.product_id,(e.h,e.pid),(grid['hwnd'],tuple(grid['rect'])),clipped,target,
+                  tile_bytes(frame,target),frame.size,tile_bytes(frame,clipped))
+        self._style_ready=(plan,frame,tile_bytes(frame,peer))
+        return plan
+
+    def _click_style(self,e,plan,visited,intent,stop):
+        require(self._style_ready and self._style_ready[0]==plan and self._right_column(len(visited))
+                and e.product_id==plan.product_id and (e.h,e.pid)==plan.window,
+                '换行前商品或窗口已改变，未点击。')
+        _,frame,peer_hash=self._style_ready
+        self._style_ready=None
+        def revalidate():
+            require(not stop(),'已请求停止，未点击。')
+            self._check_page(e)
+            grid,live=self._read(e)
+            require((grid['hwnd'],tuple(grid['rect']))==plan.grid and live.size==plan.size
+                    and e.product_id==plan.product_id,'切换前列表位置或商品已变化，未点击。')
+            found=clipped_row(live,plan.selected)
+            require(found and found[:2]==(plan.selected,plan.target)
+                    and tile_bytes(live,plan.selected)==plan.selected_hash
+                    and tile_bytes(live,plan.target)==plan.target_hash
+                    and tile_bytes(live,found[2])==peer_hash,'两次识别的下一排商品不一致，未点击。')
+        self.progress(detail='两列商品列表 · 右侧红框下沿已定位，复核后单击下一排左图',navigation_mode='two_column_click')
+        self.sleep(.25)
+        return self._click_next(e,plan,frame,visited,intent,stop,validate=revalidate)
+
     def _cross_row(self,e,grid,plan,before,visited,intent,stop):
         from dataclasses import replace
         require(plan.selected.x+plan.selected.w>=plan.size[0]-.35*plan.selected.w,
@@ -1093,6 +1225,9 @@ class GridNavigator:
         offset=0
         for attempt in range(6):
             frame,visible=capture()
+            if not attempt and self._right_column(len(visited)):
+                layout=self._style_plan(e,grid,frame,red,before)
+                if layout:return self._click_style(e,layout,visited,intent,stop)
             step=_scroll_offset(before,frame)
             offset+=step
             require(offset>red.y,'原红框仍应完整显示，未点击。')
@@ -1135,6 +1270,8 @@ class GridNavigator:
     def advance(self,expected,plan,visited,before_click=lambda:None,stop=lambda:False):
         from copy_native_v39 import ERP
         erp=ERP(self.root);require(erp.product_id==expected==plan.product_id,'当前商品已改变，未点击。')
+        if plan.selected.y<0:
+            return self._click_style(erp,plan,visited,before_click,stop)
         fresh,frame=self._before_move(erp,plan,stop)
         if fresh.target is None:
             if plan.target is None:return None

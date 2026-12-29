@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.20'
+VERSION='V1.12.21'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -1316,11 +1316,12 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
     def navigate(row,plan):
         checkpoint()
         pid=row['product_id']
-        update(phase='next',detail='核对下一卡片，必要时自动滚动或翻页。')
+        update(phase='next',navigation_mode='grid',detail='识别列表布局，核对下一张商品图。')
         def intent():
             actual=getattr(getattr(ops,'navigator',None),'click_plan',None)
             if actual and actual.product_id==pid and actual.target:
                 row['click_plan']=asdict(actual)
+                row['navigation_mode']=out.get('navigation_mode','grid')
             row['navigation_intent']=True
             update(detail='已记录单次下一商品点击意图，正在等待新商品编号。')
         try:
@@ -1414,7 +1415,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     expected=row['next_product_id']
                 else:
                     require(plan is not None and plan.product_id==row['product_id'],'未核实中断位置，未点击。')
-                    if not (row.get('plan') or {}).get('target_hash'):
+                    if not (row.get('plan') or {}).get('target_hash') and getattr(getattr(plan,'selected',None),'y',0)>=0:
                         row['plan']=asdict(plan)
                     expected=navigate(row,plan)
                 # The next item has no pending row yet. Append it only once

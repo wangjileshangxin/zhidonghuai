@@ -4,7 +4,7 @@ import re,json,hashlib,zipfile
 from datetime import datetime
 
 SOURCES=('batch_workflow.py','workflow_console.py','auto_draft.py','zy_diagnostics.py',
-         'deferred_images.py','batch_paste.py','attachment_check.py','image_stage.py')
+         'deferred_images.py','batch_paste.py','attachment_check.py','image_stage.py','next_product.py')
 FLAGS=set("""paste_dispatched prompt_copied prompt_verified prompt_paste_intent prompt_paste_dispatched
     send_intent send_dispatched program_clicked_send generation_submitted generation_submitted_by_program
     remote_submitted erp_modified return_authorized attachment_preview_verified upload_ui_clear empty_layout
@@ -13,7 +13,7 @@ FLAGS=set("""paste_dispatched prompt_copied prompt_verified prompt_paste_intent 
 NUMBERS=set("""index current_index limit count target_count list_total skipped_count completed_count image_count
     clipboard_count expected_attachment_count visible_thumbnail_count preview_count downloaded_count
     observed_saved_image_count loading_thumbnail_count unknown_thumbnail_count verified_file_count""".split())
-CODES=set("""run_id version job_id image_job_id blocking_job_id stage status phase image copy skip_phase
+CODES=set("""run_id version navigation_mode next_product_id job_id image_job_id blocking_job_id stage status phase image copy skip_phase
     clipboard_source clipboard_format reason action product_id current_product_id blocking_product_id""".split())
 
 def compact(r):
@@ -26,7 +26,13 @@ def compact(r):
         if isinstance(r.get(k),list):out[k]=[compact(x) for x in r[k][-20:] if isinstance(x,dict)]
     if r.get('error') or r.get('send_error'):
         error=str(r.get('error') or r.get('send_error'))
-        out['error_categories']=[s for s in ('草稿','上传','剪贴板','缩略图','粘贴','输入框','下载','旧商品','旧图片任务','回传','提交','操作锁','超时','商品编号','对话','未核实') if s in error] or ['其他']
+        out['error_categories']=[s for s in ('草稿','上传','剪贴板','缩略图','粘贴','输入框','下载','旧商品','旧图片任务','回传','提交','操作锁','超时','商品编号','对话','未核实','价格','下一排','换行','红框','两次识别','重叠','滚动','商品列表','页码','已改变','窗口','遮挡','重复点击','点击后') if s in error] or ['其他']
+    if isinstance(r.get('click_plan'),dict) or isinstance(r.get('plan'),dict):
+        layout=r.get('click_plan') or r.get('plan') or {}
+        if isinstance(layout,dict):
+            for key in ('selected','target'):
+                rect=layout.get(key)
+                if isinstance(rect,dict):out[key]={k:rect[k] for k in ('x','y','w','h') if type(rect.get(k)) is int}
     return out
 
 def export(root,target,source=False):
@@ -71,7 +77,7 @@ def export(root,target,source=False):
             if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
                 missing.append(name);continue
             payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.20',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
+    summary=dict(version='V1.12.21',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
                  omitted=missing,source_files=list(payload))
     payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:
