@@ -379,8 +379,81 @@ def can_reobserve_completed(ctx,g):
                 and not any((ctx['job']/n).exists() for n in ('visual_download.json','erp_return','erp_submit.json')))
 
 
-def run(root,job,uid,observer_factory=Observer,timeout=1200,clock=time.monotonic,sleep=time.sleep,resume=False):
-    ctx=load_job(Path(root));require(ctx['job'].name==job,'商品任务改变。')
+def review_fixed(ctx,uid):
+    """A historical click is never a reason to enter the live generation loop."""
+    from batch_paste import marker,read
+    from image_dom import read_turn
+    import uuid
+    job=ctx['job'];root=ctx['root'];cid=ctx['fixed_chat_id'];token=ctx['image_turn_token'];n=ctx['count']
+    path=job/'generation.json'
+    with JobLock(ctx):
+        a=load_state(ctx)
+        identity=dict(job_id=job.name,product_id=ctx['product_id'],platform=ctx['platform'],
+                      run_id=uid,count=n,fixed_chat_id=cid,image_turn_token=token)
+        def bound(r):return all(r.get(k)==v for k,v in identity.items())
+        def no_results():
+            return not any((job/name).exists() for name in ('visual_download.json','erp_return','erp_submit.json')) and not any(job.glob('scheme_b_result*'))
+        require(a and bound(a) and a==read(marker(ctx)) and a.get('send_dispatched') is True
+                and a.get('status')=='send_dispatched_unverified' and a.get('phase')=='await_generation'
+                and a.get('prompt_paste_dispatched') is True and not a.get('return_authorized')
+                and not a.get('erp_modified') and no_results(),'旧发送记录或下载状态不一致，未重新操作。')
+        old=read(path) if path.exists() else None
+        if old is not None:
+            require(bound(old) and old.get('stage')=='generation_watch' and old.get('conversation_id')==cid
+                    and old.get('finished_at') and old.get('downloaded_count')==0 and old.get('erp_modified') is False
+                    and (old.get('status')=='generation_unconfirmed' or can_reobserve_completed(ctx,old)),
+                    '旧生成记录不属于当前任务或已有后续操作。')
+        out=dict(**identity,stage='generation_watch',version='V1.12.18',status='checking_previous',
+                 phase='review_previous',previous_result_only=True,resume_generation=False,conversation_id=cid,
+                 busy_seen=False,started_at=now(),downloaded_count=0,erp_modified=False,observations=[],
+                 current_turn_verified=False,actual_result_count_verified=False,checks=[])
+        report=root/'data'/REPORT
+        for i in range(2):
+            write_json(report,out)
+            q=read_turn(root,cid,token,n,background=True,max_wait=12)
+            state=q.get('status')
+            out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+            if state!='ok':
+                if state not in ('marker_not_loaded','no_images','images_loading','unstable_images','duplicate_marker','duplicate_source','reply_boundary','image_after_marker','ambiguous_layers') and not str(state).startswith('image_count_'):
+                    raise StageError('旧结果读取失败（'+str(state)+'），请检查配对扩展和唯一的固定修图页。未重发。')
+                require((q.get('cid'),q.get('token'),q.get('index'))==(cid,token,-1),'复核旧结果时对话或批号改变。')
+                out.update(status='generation_unconfirmed',phase='previous_unconfirmed',
+                           error='旧批次 '+token+' 未核实 '+str(n)+' 张结果（'+str(state)+'），本轮未重新投图、未进入生成等待。')
+                break
+            require((q.get('cid'),q.get('token'),q.get('count'),q.get('index'))==(cid,token,n,-1)
+                    and type(q.get('count')) is int,'旧结果的对话、图号或张数不符。')
+            out['observations'].append(dict(at=now(),state='completion_candidate',completion_evidence='extension_images',
+                current_turn_verified=True,turn_proof=dict(method='extension_images',count=n,token=token)))
+            if i==0:time.sleep(.4)
+        else:
+            out.update(status='completion_observed',phase='completion_observed',current_turn_verified=True,
+                       completion_evidence='extension_images',completion_basis='verified_fixed_turn_twice')
+            require(automatic_completion(out),'本批网页结果未通过两次核验。')
+        out['finished_at']=now()
+        require(load_job(root)==ctx and load_state(ctx)==a==read(marker(ctx)) and no_results()
+                and (read(path) if path.exists() else None)==old,'复核期间任务发生变化，未覆盖原记录。')
+        if old is not None:
+            if can_reobserve_completed(ctx,old) and out['status']!='completion_observed':
+                write_json(report,out)
+                return out
+            backup=job/('generation_before_review_'+uuid.uuid4().hex+'.json')
+            write_json(backup,old)
+            require(read(backup)==old,'原生成记录未备份。')
+            out['previous_record']=backup.name
+        write_json(path,out);write_json(report,out)
+        return out
+
+
+def run(root,job,uid,observer_factory=None,timeout=1200,clock=time.monotonic,sleep=time.sleep,resume=False):
+    """Route fixed-dialog work before constructing any foreground observer."""
+    ctx=load_job(Path(root))
+    require(ctx['job'].name==job,'工作台商品已变化。')
+    if ctx.get('fixed_chat_id') and observer_factory is None:
+        a=load_state(ctx)
+        if resume or (a and a.get('send_origin')=='external_result_verified'):
+            return review_fixed(ctx,uid)
+    verify_dispatch=observer_factory is None
+    if observer_factory is None:observer_factory=Observer
     with JobLock(ctx):
         a=load_state(ctx);require(a and a.get('run_id')==uid and a.get('send_dispatched') is True and a.get('status')=='send_dispatched_unverified','没有本次明确点击发送的记录。')
         p=ctx['job']/'generation.json';previous={}
@@ -397,6 +470,10 @@ def run(root,job,uid,observer_factory=Observer,timeout=1200,clock=time.monotonic
         fixed=ctx.get('fixed_chat_id');token=ctx.get('image_turn_token')
         if fixed:
             require(a.get('fixed_chat_id')==fixed and a.get('image_turn_token')==token and (bound is None or bound==fixed),'本次发送与固定修图对话不一致')
+            if verify_dispatch:
+                from auto_draft import verified_dispatch
+                require(not resume,'历史任务仅允许只读核对。')
+                verified_dispatch(ctx,uid,a)
             bound=fixed
         require(bound is None or isinstance(bound,str) and re.fullmatch(r'[0-9]{8,30}',bound),'原生成记录编号无效。')
         out={'version':'V0.33B','stage':'generation_watch','run_id':uid,'job_id':job,'product_id':ctx['product_id'],'count':ctx['count'],'platform':ctx['platform'],'status':'watching','phase':'await_conversation','started_at':now(),'busy_seen':False,'formal_busy_seen':False,'local_busy_seen':False,'local_route_seen':False,'local_observation_count':0,'local_busy_carried_to_formal':False,'chat_transition_seen':False,'address_wait_count':0,'actual_result_count_verified':False,'downloaded_count':0,'erp_modified':False,'observations':[],'viewport_events':[],'focus_events':[]}
@@ -405,6 +482,7 @@ def run(root,job,uid,observer_factory=Observer,timeout=1200,clock=time.monotonic
             out.update(resume_generation=True,previous_observation={k:previous.get(k) for k in ('status','error','conversation_id','busy_seen','finished_at')},busy_seen=previous.get('busy_seen') is True)
             if bound:out['conversation_id']=bound
         if fixed:out.update(conversation_id=fixed,fixed_chat_id=fixed,image_turn_token=token)
+        if fixed and verify_dispatch:out.update(phase='confirm_dispatch',input_proof=a['input_proof'])
         save();deadline=clock()+timeout;grace_deadline=min(deadline,clock()+20);streak=0;pending_since=None
         local_id=None;local_busy_continuous=False;fixed_idle_since=None;consecutive_focus_losses=0;occluded_since=None
         try:
@@ -498,6 +576,8 @@ def run(root,job,uid,observer_factory=Observer,timeout=1200,clock=time.monotonic
                             out['busy_seen']=True;out['local_busy_carried_to_formal']=True
                 if state=='chat_transition':out['chat_transition_seen']=True
                 if cid and cid==bound and state=='generating':out['busy_seen']=True;out['formal_busy_seen']=True;out['phase']='watch_generation'
+                if fixed and verify_dispatch and not out['busy_seen'] and clock()>=grace_deadline and state not in ('completion_candidate','result_below_view'):
+                    raise StageError('发送后未观察到生成开始或本批完成标记，保留原记录，未重发。')
                 out['observations']=(out['observations']+[{'at':now(),'state':state,**{k:w for k,w in v.items() if k not in ('state','local_transition_from')}}])[-100:]
                 if state=='result_below_view' and bound and cid==bound and (ctx['count']==1 or v.get('scroll_method')=='latest_reply_arrow') and (out['busy_seen'] or resume or (fixed and v.get('scroll_method')=='latest_reply_arrow')):
                     streak=0

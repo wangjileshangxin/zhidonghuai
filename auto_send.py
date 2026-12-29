@@ -166,7 +166,7 @@ class SendCheck:
     def check_editor(self,count):
         text=getattr(self,'expected_draft',None)
         cid=getattr(self.a,'fixed_chat_id',None)
-        if not text or not cid or getattr(self,'editor_unavailable',False):return None
+        if not text or not cid:return None
         from send_evidence import fixed_footer_matches
         require(fixed_footer_matches(text,count,self.image_turn_token,footer_expected),'任务图号或数量不一致')
         from doubao_draft_bridge import verify_draft
@@ -181,11 +181,9 @@ class SendCheck:
                 self.editor_bound=True
                 self.last_diagnostic['repairable_image']=diag.get('repairable_image',False)
                 self.last_diagnostic['editor_digest']=diag.get('actual_sha256')
-            if getattr(self,'editor_bound',False) or state not in ('unavailable','waiting_draft_extension','not_focused','waiting_editor') or 'actual_sha256' in diag:
-                self.editor_bound=True
-                return False
-            self.editor_unavailable=True
-            return None
+            # A visible footer cannot establish that the rest of the prompt survived.
+            # Allow the paired extension to reconnect on the next observation.
+            return False
         self.editor_bound=True
         return True
     def observe(self,count):
@@ -219,7 +217,7 @@ class SendCheck:
             from send_evidence import fixed_footer
             from adaptive_wait import get_ocr_engine
             dom=self.check_editor(count)
-            if dom is False:
+            if dom is False or (not dom and getattr(self,'expected_draft',None)):
                 self.last_diagnostic['gate']='fixed_editor_unverified'
                 return None
             if dom:
@@ -275,7 +273,7 @@ class SendCheck:
         time.sleep(.5)
 
     def wait_ready(self,count,timeout=120):
-        attempted=False;bad=None;repeats=0
+        attempted=False;bad=None;repeats=0;unreadable=0
         deadline=time.monotonic()+timeout;attempt=0;last=None
         while time.monotonic()<deadline:
             if self.ensure_foreground():last=None
@@ -294,6 +292,10 @@ class SendCheck:
                 # original window on the next iteration; do not navigate or paste.
                 cur=None
             diag=self.last_diagnostic
+            unreadable=(unreadable+1 if diag.get('gate')=='fixed_editor_unverified'
+                        and diag.get('editor_state')!='text_mismatch' else 0)
+            if unreadable>=3:
+                raise RuntimeError('修图提示词全文未能读回（'+str(diag.get('editor_state','未连接'))+'）。请检查已配对扩展和修图标签。保留草稿，未发送。')
             key=diag.get('editor_digest') if diag.get('gate')=='fixed_editor_unverified' and diag.get('editor_state')=='text_mismatch' else None
             repeats=(repeats+1 if bad==key else 1) if key else 0
             bad=key

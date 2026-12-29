@@ -31,13 +31,14 @@ class Reader:
     if path!='/result':return 404,{}
     if b.get('status')=='ok' and (any(b.get(k)!=j[k] for k in ('cid','token','count','index')) or b.get('size')!=self.size):return 409,{}
     self.result=b;return 200,{}
-def read_turn(root,cid,token,count,index=-1,*,background=False):
+def read_turn(root,cid,token,count,index=-1,*,background=False,max_wait=None):
     r=Reader(root,cid,token,count,index)
     if background:r.job["background"]=True
     with HTTPServer(('127.0.0.1',PORT),handler(r,PORT)) as server:
         server.timeout=.25;start=time.monotonic()
         linked=None
         while not r.result:
+            if max_wait is not None and time.monotonic()-start>=max_wait:break
             if r.connected and linked is None:linked=time.monotonic()
             if time.monotonic()>=(linked+18 if linked is not None else start+38):break
             server.handle_request()

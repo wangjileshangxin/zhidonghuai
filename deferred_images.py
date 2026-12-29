@@ -75,7 +75,8 @@ def prepare(ops,pid,progress,history,protect):
                 ref=image_ref(c,h['run_id'])
                 for name in ('image_generate','image_download'):
                     require(load_job(root)['job']==j,'当前任务切换，停止下载')
-                    progress(phase=name,detail='先归档旧商品 '+old+'，不重发、不操作智赢')
+                    progress(phase='image_recheck' if name=='image_generate' else name,
+                             detail='先归档旧商品 '+old+'，不重发、不操作智赢')
                     r=ops.step(image_request(name,ref,resume=name=='image_generate'),progress)
                     require(image_step_ok(name,r),'旧批次未完成：'+str(r.get('error') or r.get('status')))
                     if name=='image_generate':

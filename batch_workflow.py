@@ -13,8 +13,27 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.17'
+VERSION='V1.12.18'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
+
+PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
+              image_send='处理修图草稿',image_download='下载本批精修图')
+
+def input_progress(r,n):
+    phase=r.get('phase')
+    if phase=='wait_composer_after_images':
+        return '2/4 豆包缩略图 %s/%s，%s'%(r.get('preview_count','待核对'),n,
+                '核对上传状态是否稳定' if r.get('preview_clear') else '核对附件数量及上传进度')
+    return {
+        'image_clipboard':'1/4 准备复制全部 %s 张原图'%n,
+        'image_paste':'2/4 已复制 %s/%s 张，正在粘贴'%(r.get('clipboard_count','?'),n),
+        'verify_prompt_snapshot':'3/4 缩略图 %s/%s，准备本批修图提示词'%(n,n),
+        'prompt_paste':'3/4 缩略图 %s/%s，正在写入修图提示词'%(n,n),
+        'wait_send_ready':'3/4 再次数图并读回修图提示词全文',
+        'send':'4/4 %s/%s 张及提示词全文核对通过，正在发送'%(n,n),
+        'await_generation':'4/4 已执行发送，核对本次回执',
+        'send_not_ready':'发送前核对未通过，已保留草稿',
+    }.get(phase,'核对固定修图对话及输入框')
 
 class BatchStopped(RuntimeError):pass
 
@@ -28,12 +47,15 @@ def product_id(value):
 class DetailOnly:
     product_id:str
 
-def manual_release(root,expected,skip='',target=''):
+def manual_release(root,expected,skip='',target='',*,retake=None):
     """Called with the batch lock. Archive the navigation pointer, never job files."""
     data=Path(root)/'data';latest=data/REPORT
     require(not skip or product_id(skip),'请核对要跳过的九位商品编号。')
     require(not target or product_id(target),'请核对打开的九位商品编号。')
     require(not target or skip!=target,'不能处理刚刚跳过的商品。')
+    if retake is not None:
+        require(not skip and product_id(target) and retake==retake_candidate(root,target),
+                '要重取的商品或批号已改变，未授权重发。')
     require((read(latest) if latest.exists() else None)==expected,'批次已变化，请重新打开跳过窗口。')
     archive=data/'navigation_backups'/uuid.uuid4().hex
     archive.mkdir(parents=True)
@@ -42,6 +64,7 @@ def manual_release(root,expected,skip='',target=''):
         require(read(archive/REPORT)==expected,'备份核对失败，未解除保护。')
     event=dict(stage='manual_release',status='released',product_id=skip,selected=target,
                at=now(),backup=archive.name,reason=(expected or {}).get('error') or '人工跳过')
+    if retake is not None:event.update(retake=retake,reason='已人工确认旧批无有效结果，单件重新取图')
     write_json(archive/'action.json',event)
     if skip:write_json(data/'manual_holds'/(skip+'.json'),event)
     write_json(latest,event)
@@ -77,10 +100,52 @@ def confirmed_copy(r,pid):
             and set(r.get('expected_fields') or {})=={'txtTitle','txtBrief','txtKeys','txtBullet','txtIntro'}
             and all(isinstance(v,str) and v.strip() for v in r['expected_fields'].values()))
 
-# Any historical attempt that could have generated/exported/imported an image
-# blocks opening a fresh image job unless its own submit report is confirmed.
+# Old attempts remain protected. Only an operator-confirmed replacement of an
+# unconfirmed, never-downloaded job can supersede its exact frozen records.
 IMAGE_ATTEMPTS=('auto_draft.json','batch_paste_attempt.json','generation.json','visual_download.json',
                 'erp_return','erp_submit.json','review_results/.operation.lock')
+
+def _retake_record(j,pid):
+    """A prior job remains protected if any of its records subsequently change."""
+    import hashlib
+    require(j.is_dir() and not j.is_symlink() and not any((j/k).exists() for k in IMAGE_ATTEMPTS[3:])
+            and not any(j.glob('scheme_b_result*')) and not any((j/'review_results').glob('*')),
+            '旧批已有下载、回传、占用或其他结果，不允许重取。')
+    g=read(j/'generation.json')
+    keys=('product_id','job_id','count','run_id','fixed_chat_id','image_turn_token')
+    identity={k:g[k] for k in keys}
+    require(g.get('stage')=='generation_watch' and g.get('status')=='generation_unconfirmed'
+            and g.get('finished_at') and g.get('product_id')==pid and g.get('job_id')==j.name
+            and not g.get('current_turn_verified') and g.get('downloaded_count')==0 and g.get('erp_modified') is False
+            and g.get('conversation_id')==g.get('fixed_chat_id') and g.get('platform')=='豆包'
+            and (g.get('previous_result_only') or g.get('resume_generation'))
+            and any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or [])),
+            '仅支持已复核但找不到原批号的旧任务。请先用“仅处理已选一件”复核。')
+    for name in IMAGE_ATTEMPTS[:2]:
+        r=read(j/name)
+        require(all(r.get(k)==v for k,v in identity.items()) and r.get('send_intent') is True
+                and r.get('send_dispatched') is True and r.get('status')=='send_dispatched_unverified'
+                and not any(r.get(k) for k in ('return_authorized','erp_modified','manual_submission_confirmed')),
+                '旧发送记录有冲突，禁止重取。')
+    return dict(**identity,hashes={k:hashlib.sha256((j/k).read_bytes()).hexdigest() for k in IMAGE_ATTEMPTS[:3]})
+
+def retake_candidate(root,pid):
+    from image_stage import load_job
+    require(product_id(pid) and pid not in completed_product_index(root),'已完成或商品编号错误，不重取。')
+    data=Path(root)/'data'
+    require(not (data/'pending_image_switch.json').exists() and not (data/'deferred_images'/(pid+'.json')).exists(),
+            '存在待处理的回传任务，未重取。')
+    if _held(root,pid):
+        _,a,*_=_retry_candidate(root,pid)
+        j=Path(a['job_folder'])
+    else:
+        ctx=load_job(root)
+        require(ctx['product_id']==pid,'当前任务与所选商品不一致。')
+        j=ctx['job']
+    return _retake_record(j,pid)
+
+def _replaced_path(root,pid,j):
+    return Path(root)/'data'/'replaced_image_jobs'/pid/(j.name+'.json')
 
 def _same_originals_resume(root,jobs,pid,uncertain,done):
     """Only narrow competing attempts. Never return a new-job decision."""
@@ -163,6 +228,16 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
     for job in sorted(jobs.iterdir()):
         if not job.is_dir():continue
         require(not job.is_symlink(),'检测到图片任务目录链接，停止。')
+        replacement=_replaced_path(root,pid,job)
+        if replacement.is_file():
+            action=read(replacement)
+            other=action.get('new_job','')
+            require(action.get('operator_confirmed') is True and action.get('old')==_retake_record(job,pid)
+                    and re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}-[0-9a-f]{12}',other) and other!=job.name
+                    and not (jobs/other).is_symlink() and (jobs/other/'job.json').is_file()
+                    and read(jobs/other/'job.json').get('product_id')==pid,
+                    '已重取的旧记录发生变化，未重新发送。')
+            continue
         p=job/'erp_submit.json'
         if p.exists():
             r=read(p)
@@ -588,7 +663,8 @@ def _skip_reason(root,pid,phase,exc):
         parked=_park_download(root,pid)
         if parked:return parked
     if any(k in msg for k in ('插件','失焦','扩展','浏览器','窗口','遮挡')):return None
-    if phase=='image_generate' and _isolate(root,pid)==pid:return msg
+    if phase in ('image_generate','image_confirm','image_recheck') and _isolate(root,pid)==pid:
+        return read(Path(root)/'data'/'skipped_products'/pid/'reason.json').get('error') or msg
     if phase=='image_history' and msg.startswith(('本商品已有未完成','本商品有多个已提交','商品 '+pid+' 的历史图片任务无法合并')):
         p=Path(root)/'data'/'task04a_result.json'
         if not p.exists():return msg
@@ -668,6 +744,18 @@ class NativeOps:
     def step(self,request,progress):
         # Same worker launcher and binding as the original standalone buttons.
         def report(r,elapsed):
+            if request.name=='image_send':
+                progress(detail=input_progress(r,dict(request.expected)['count']),elapsed=elapsed)
+                return
+            if request.name=='image_generate':
+                pid=dict(request.expected)['product_id'];n=dict(request.expected)['count']
+                if '--resume' in request.args or r.get('previous_result_only'):
+                    progress(phase='image_recheck',detail='商品 %s · 只查旧批次 %s 张结果，本轮未重新上传或发送'%(pid,n),elapsed=elapsed)
+                elif r.get('busy_seen') is True:
+                    progress(phase='image_generate',detail='豆包已开始生成 · 已核对 %s/%s 张和提示词全文'%(n,n),elapsed=elapsed)
+                else:
+                    progress(phase='image_confirm',detail='已执行发送，正在核对生成标记或本批结果',elapsed=elapsed)
+                return
             detail=' / '.join(str(r[k]) for k in ('phase','status','downloaded_count','draft_step','current_erp_field') if r.get(k) is not None)
             progress(detail=detail or '等待本步骤报告',elapsed=elapsed)
         return run_request(self.root,request,log_dir=self.folder,progress=report,require_zero=True)
@@ -702,7 +790,7 @@ class NativeOps:
         self.verify_old_images(pid,old)
         return {**old,'reused_saved_image':True,'current_image_count_only_verified':True}
 
-    def image(self,pid,progress):
+    def image(self,pid,progress,*,retake=None):
         from workflow_integrated import run
         from image_stage import load_job
         from return_handoff import prepare_automatic
@@ -711,8 +799,24 @@ class NativeOps:
         progress(phase='image_history');self.verify_product(pid)
         from deferred_images import prepare
         _prepare_queue(self,pid,progress)
+        progress(phase='image_history',detail='核对商品 '+pid+' 的图片记录',elapsed=0)
         old=(_restore_parked(self,pid,progress) if _held(self.root,pid)
              else image_history(self.root,pid,allow_current_unsent=True,allow_current_sent=True))
+        if retake is not None:
+            from image_dom import read_turn
+            prior=load_job(self.root)
+            require(old and old.get('resume_sent_generation') and old['job_id']==retake['job_id']
+                    and retake_candidate(self.root,pid)==retake,'重取前旧任务已变化。')
+            progress(phase='image_recheck',detail='重取前最后一次复核原图号，有结果则不重发')
+            q=read_turn(self.root,prior['fixed_chat_id'],prior['image_turn_token'],prior['count'],background=True,max_wait=12)
+            if q.get('status')=='marker_not_loaded':
+                require((q.get('cid'),q.get('token'),q.get('index'))==(prior['fixed_chat_id'],prior['image_turn_token'],-1),
+                        '原固定页或批号未核实。')
+                self.verify_product(pid)
+                old=None
+            else:
+                require(q.get('status')=='ok','无法排除旧结果，未重新发图。'+str(q.get('status')))
+                retake=None
         resume_unsent=bool(old and old.get('resume_unsent_draft'))
         resume_sent=bool(old and old.get('resume_sent_generation'))
         resume_return=bool(old and old.get('resume_downloaded_return'))
@@ -732,10 +836,26 @@ class NativeOps:
             cat=[n for n in rows if n['aid']=='mLocal' and n['enabled']]
             if len(cat)==1:e.ensure_visible(cat[0]['aid'],cat[0]['type'])
             progress(phase='image_archive')
-            r=run(root=self.root,mode='fresh',emit=lambda s:progress(detail=str(s.get('phase',''))+' / '+str(s.get('status',''))))
+            def archive_progress(s):
+                n=s.get('count')
+                text={'archive':'在智赢复制全部原图并核对文件','prepare':'核对原图文件和本批修图提示词',
+                      'browser':'检查固定修图对话及空白输入框','done':'本地准备完成'}.get(s.get('phase'),'正在准备商品原图')
+                progress(detail=(('本地已备齐 %s 张 · '%n) if n else '')+text)
+            r=run(root=self.root,mode='fresh',emit=archive_progress)
             require(r.get('status')=='local_workflow_complete' and r.get('product_id')==pid,'图片流程核对未通过：'+str(r.get('error','')))
         c=load_job(self.root);jid=c['job'].name;n=c['count'];uid=uuid.uuid4().hex
         require(c['product_id']==pid and c['platform']=='豆包' and c.get('fixed_chat_id') and 1<=n<=20,'本批图片数量超出1–20、固定图片对话未绑定或商品不符。')
+        if retake is not None:
+            self.verify_product(pid)
+            require(jid!=prior['job'].name and c['image_turn_token']!=prior['image_turn_token']
+                    and c['fixed_chat_id']==prior['fixed_chat_id'] and n>=prior['count']
+                    and not any((c['job']/k).exists() for k in IMAGE_ATTEMPTS)
+                    and retake==_retake_record(prior['job'],pid),'重取原图数量减少、批号重复或旧记录改变，未发送。')
+            dest=_replaced_path(self.root,pid,prior['job'])
+            require(not dest.exists(),'该批已重取，禁止再次重发。')
+            write_json(dest,dict(operator_confirmed=True,old=retake,new_job=jid,at=now()))
+            require(image_history(self.root,pid) is None,'发现其他图片任务，未重复发送。')
+            progress(detail='已重新取得 %s 张原图，按新图号核对'%n,replaced_job=prior['job'].name)
         if resume:
             require(jid==old['job_id'] and n==old['count'],'原任务已变化，停止。')
             if gallery or resume_sent or resume_return:uid=old['run_id']
@@ -743,7 +863,15 @@ class NativeOps:
             require(not any((c['job']/name).exists() for name in IMAGE_ATTEMPTS),'当前图片任务已有操作记录，禁止重复发送。')
         ref=image_ref(c,uid)
         def step(name,**options):
-            progress(phase=name,job_id=jid,image_count=n,detail='',elapsed=0)
+            phase=name;detail=''
+            if name=='image_generate':
+                if options.get('resume'):
+                    phase='image_recheck';detail='仅查原批次 %s 张结果，本轮未重新上传或发送'%n
+                else:
+                    phase='image_confirm';detail='已执行发送，核对生成标记'
+            elif name=='image_send':
+                detail='复核原草稿，不重复粘贴' if options.get('resume') else '1/4 准备全部 %s 张原图'%n
+            progress(phase=phase,job_id=jid,image_count=n,detail=detail,elapsed=0)
             r=self.step(image_request(name,ref,**options),progress)
             require(image_step_ok(name,r),name+' 未完成：'+str(r.get('error') or r.get('send_error') or r.get('status') or ''))
             return r
@@ -762,11 +890,18 @@ class NativeOps:
             require(image_history(self.root,pid,allow_current_sent=True)==old,'旧任务状态变化，停止恢复。')
             d=read(c['job']/'visual_download.json')
         else:
+            review=resume_sent
             if resume_sent:
-                progress(phase='image_generate',detail='恢复已发送的原批次，不重新上传或发送')
+                progress(phase='image_recheck',detail='复核历史记录，不重新上传或发送')
                 require(image_history(self.root,pid,allow_current_sent=True)==old,'旧任务状态变化，停止恢复。')
-            else:step('image_send',resume=resume_unsent)
-            g=step('image_generate',resume=resume_sent)
+            else:
+                sent=step('image_send',resume=resume_unsent)
+                review=sent.get('send_origin')=='external_result_verified'
+                if not review:
+                    from auto_draft import verified_dispatch
+                    proof=verified_dispatch(c,uid,sent)
+                    progress(input_proof=proof,detail='4/4 已核对全部 %s 张和修图提示词全文，已执行发送'%n)
+            g=step('image_generate',resume=review)
             require(g.get('conversation_id')==g.get('fixed_chat_id')==c['fixed_chat_id']
                     and g.get('image_turn_token')==c['image_turn_token'] and g.get('current_turn_verified') is True,'没有核实固定对话本批生成完成。')
             d=step('image_download',manual=g.get('completion_basis')=='operator_selected_current_chat')
@@ -931,13 +1066,17 @@ def isolated_skip(root,row):
     if row.get('skip_phase')=='copy' and row.get('image') in ('completed','reused'):
         check={'invalid_reply':_copy_format_skip,'source_missing':source_problem}.get(row.get('copy'))
         return bool(check and row.get('skip_reason') and check(root,pid,row.get('copy_run_id'))==row['skip_reason'])
-    if row.get('skip_phase') not in ('image_history','image_download') or row.get('copy')!='pending' or row.get('image')!='pending':return False
+    if row.get('skip_phase') not in ('image_history','image_download','image_recheck','image_generate','image_confirm') or row.get('copy')!='pending' or row.get('image')!='pending':return False
     data=Path(root)/'data'
     slot=data/'skipped_products'/pid
     if (data/'pending_image_switch.json').exists():return False
     try:
         saved,=slot.glob('task04a_*.json')
         a=read(saved);why=read(slot/'reason.json')
+        if why.get('reason')=='generation_failed' and row.get('skip_phase') in ('image_recheck','image_generate','image_confirm'):
+            return bool(why.get('error') and why['error']==row.get('skip_reason') and why['product_id']==pid==a['product_id']
+                        and a['stage']=='04A.2' and a['status']=='ready_for_ai'
+                        and why['job_id']==PureWindowsPath(a['job_folder']).name)
         n=why['downloaded_count'];total=why['count']
         return (why['reason']=='partial_download' and why['product_id']==pid==a['product_id']
                 and why['error']==row.get('skip_reason') and a['status']=='ready_for_ai'
@@ -1046,7 +1185,12 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         if out['status']=='completed' and out['skipped_count']:
             out['detail']='本轮结束，完成 %d 件，跳过 %d 件，详见批次报告。'%(out['completed_count'],out['skipped_count'])
         write_json(folder/'report.json',out);write_json(root/'data'/REPORT,out);emit(dict(out))
-    def progress(**values):update(**values)
+    def progress(**values):
+        if values.get('input_proof') and out['products']:
+            out['products'][-1]['input_proof']=values['input_proof']
+        if values.get('phase')=='image_recheck' and out['products']:
+            out['products'][-1]['previous_result_review_started']=True
+        update(**values)
     def checkpoint():
         if stop():raise BatchStopped('已请求停止；不再选择或处理新商品。')
     def navigate(row,plan):
@@ -1213,7 +1357,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     if key in last:row[key]=last[key]
             if resume and index==start_index:out['products'][-1]=row
             else:out['products'].append(row)
-            update(current_product_id=pid,job_id=None,image_count=None,copy_run_id=None)
+            update(current_product_id=pid,job_id=None,image_count=None,copy_run_id=None,input_proof=None,elapsed=0,detail='')
             prior_done=historical_done.get(pid)
             if prior_done:
                 # The user elected to process new products only. Keep existing
@@ -1275,7 +1419,10 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     im=ops.reuse_checkpoint_image(pid,row,progress)
                     require(confirmed_image(im,pid,row.get('image_job_id'),row.get('image_count')),'原图片批次核实失败。')
                 else:
-                    im=ops.image(pid,progress)
+                    if manual_pid and release.get('retake') is not None:
+                        require(pid==manual_pid==release['selected'] and not release.get('product_id'),'单件重取编号不符。')
+                        im=ops.image(pid,progress,retake=release['retake'])
+                    else:im=ops.image(pid,progress)
                 require(confirmed_image(im,pid),'图片保存未核实。')
                 count_only=im.get('status')=='submission_count_accepted' or im.get('current_image_count_only_verified') is True
                 row.update(image='reused' if im.get('reused_saved_image') else 'completed',image_job_id=im['job_id'],image_count=im['count'])

@@ -22,6 +22,48 @@ def load_state(ctx):
 def publish(ctx,r):
     r={**r,'updated_at':now()};write_json(state_path(ctx),r);write_json(ctx['root']/'data'/REPORT,r);return r
 
+def fixed_input_proof(ctx,r,evidence):
+    """Proof of this local draft, not a claim of server-side receipt."""
+    from draft_flow import snapshot
+    from send_evidence import fixed_footer_matches
+    from auto_send import footer_expected
+    identity(ctx,r)
+    n=ctx['count'];token=ctx['image_turn_token']
+    require(ctx['fixed_chat_id']==r.get('fixed_chat_id') and token==r.get('image_turn_token')
+            and n==r.get('expected_attachment_count')==r.get('clipboard_count')
+            and r.get('clipboard_format')=='CF_HDROP' and r.get('paste_dispatched') is True,
+            '本批原图复制或粘贴记录不全，未通过发送核对。')
+    v=r.get('post_image_visual') or {}
+    require(v.get('attachment_preview_verified') is True and v.get('upload_ui_clear') is True
+            and v.get('visible_thumbnail_count')==n and v.get('loading_thumbnail_count')==0
+            and v.get('unknown_thumbnail_count')==0 and v.get('stable_observations',0)>=3
+            and v.get('stable_clear_seconds',0)>=1,'本批缩略图未全部稳定，未通过发送核对。')
+    require(r.get('prompt_copied') is True and r.get('prompt_paste_dispatched') is True
+            and r.get('copied_prompt_sha256')==ctx['prompt_sha256']
+            and snapshot(ctx,r)==(ctx['prompt'],ctx['prompt_sha256'])
+            and fixed_footer_matches(ctx['prompt'],n,token,footer_expected),
+            '本批修图提示词、张数或图号不匹配。')
+    require(evidence.get('visible_thumbnail_count')==n and evidence.get('upload_ui_clear') is True
+            and evidence.get('loading_thumbnail_count')==0 and evidence.get('button_blue') is True
+            and evidence.get('full_prompt_verified') is True
+            and evidence.get('prompt_footer_evidence')=='fixed_editor_prompt_count_token_dom',
+            '未核实输入框中的全部图片和修图提示词全文，未通过发送核对。')
+    return dict(clipboard_count=n,preview_count=n,send_count=n,full_text_matched=True,
+                prompt_sha256=ctx['prompt_sha256'],image_turn_token=token,run_id=r['run_id'])
+
+def verified_dispatch(ctx,uid,report=None):
+    """Reopen both job records. The shared last-result file is never sufficient."""
+    r=load_state(ctx)
+    require(r and r==read(marker(ctx)) and (report is None or r==report)
+            and r.get('run_id')==uid and r.get('status')=='send_dispatched_unverified'
+            and r.get('phase')=='await_generation' and r.get('send_dispatched') is True
+            and r.get('send_intent') is True and r.get('send_dispatched_at')
+            and r.get('erp_modified') is False and not r.get('return_authorized'),
+            '本批发送记录不完整或不一致，未进入生成等待。')
+    proof=fixed_input_proof(ctx,r,r.get('send_visual_evidence') or {})
+    require(proof==r.get('input_proof'),'本批图片与修图提示词核对凭据不符，未进入生成等待。')
+    return proof
+
 def fixed_editor_idle(rgb,geometry,visual,v,templates):
     # A stop indication always wins. Unknown toolbar layout alone is not evidence of idle.
     mic=v.get('mic_score') or 0
@@ -220,6 +262,7 @@ class AutoAdapter(PromptAdapter):
                 self.attachment_observations.append({**ev,'placeholder_score':vis.get('placeholder_score'),'empty_layout':is_empty,
                     'elapsed_seconds':round(time.monotonic()-start,2),
                     'remaining_seconds':round(max(0,deadline-time.monotonic()),2)})
+                if callable(getattr(self,'preview_progress',None)):self.preview_progress(ev)
                 if ev['upload_ui_clear']:
                     l,t=cards[0][:2];r=max(x+w for x,y,w,h in cards);b=max(y+h for x,y,w,h in cards)
                     crop=frame[t:b,l:r].copy()
@@ -341,8 +384,16 @@ def execute(root,job,uid,adapter_factory=AutoAdapter, *, auto_send=False, send_f
             r=publish(ctx,r);persist(ctx,r,True);armed=True
             verify();a.paste()
             r.update(status='image_paste_dispatched',paste_dispatched=True,phase='wait_composer_after_images');r=publish(ctx,r);persist(ctx,r,True)
+            def preview_progress(ev):
+                key=(ev.get('visible_thumbnail_count'),ev.get('upload_ui_clear'))
+                if key!=(r.get('preview_count'),r.get('preview_clear')):
+                    r.update(preview_count=key[0],preview_clear=key[1])
+                    write_json(ctx['root']/'data'/REPORT,r)
+            if isinstance(a,AutoAdapter):a.preview_progress=preview_progress
             pt,visual=a.wait_for_prompt(ctx['count']);r['post_image_visual']=visual
             require(visual.get('attachment_preview_verified') is True and visual.get('visible_thumbnail_count')==ctx['count'] and visual.get('upload_ui_clear') is True,'未核实全部图片缩略图及上传进度消失，保留图片剪贴板，不粘贴提示词。')
+            r.update(phase='verify_prompt_snapshot',preview_count=ctx['count'],preview_clear=True)
+            write_json(ctx['root']/'data'/REPORT,r)
             # The count is visible UI evidence only, not proof of server upload.
             p=request_path(ctx,sha)
             if p.exists():require(p.read_bytes()==text.encode('utf-8'),'提示词快照变化。')
@@ -401,6 +452,8 @@ def attempt_send(ctx,r,a,send_factory=None):
     r=publish(ctx,r);persist(ctx,r,True)
     try:
         ready=checker.wait_ready(ctx['count'])
+        if ctx.get('fixed_chat_id') and send_factory is None:
+            r['input_proof']=fixed_input_proof(ctx,r,ready[2])
     except Exception as e:
         r.update(status='draft_input_dispatched_unverified',phase='send_not_ready',send_error=str(e)[:400],finished_at=now())
     else:

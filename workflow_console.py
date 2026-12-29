@@ -34,9 +34,9 @@ class App:
         from core import migrate_confirmed_download_dir
         try:migrate_confirmed_download_dir(ROOT/'data'/'config.json')
         except Exception:pass
-        root.title('智赢跨境 · 自动化工作台 V1.12.17');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
+        root.title('智赢跨境 · 自动化工作台 V1.12.18');root.geometry('1080x770');root.minsize(940,700);root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root);style.theme_use('clam');style.configure('TButton',font=('Microsoft YaHei UI',10),padding=5);style.configure('TLabel',font=('Microsoft YaHei UI',10));style.configure('Treeview',rowheight=30,font=('Microsoft YaHei UI',10));style.configure('Treeview.Heading',font=('Microsoft YaHei UI',10,'bold'));style.configure('Accent.TButton',background='#1769aa',foreground='white');style.map('Accent.TButton',background=[('active','#12568c')])
-        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.17 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
+        top=tk.Frame(root,bg='#16354d',padx=24,pady=15);top.pack(fill='x');tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w');tk.Label(top,text='V1.12.18 图片 + 文案连续处理',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(anchor='w')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -257,7 +257,7 @@ class App:
 
     def skip_protected(self):
         if self.busy:return
-        from batch_workflow import manual_release,REPORT,product_id
+        from batch_workflow import manual_release,REPORT,product_id,retake_candidate
         path=ROOT/'data'/REPORT
         try:report=read(path) if path.exists() else None
         except Exception as exc:
@@ -269,9 +269,9 @@ class App:
         label('报告中的商品编号仅供参考：'+str((report or {}).get('current_product_id') or '未定位'))
         label('要跳过的九位商品编号（留空仅解除导航保护）。本轮跳过，不算完成，下轮遇到时重试。')
         skip=ttk.Entry(box);skip.pack(fill='x')
-        label('手动接续时，请先在智赢打开下一件，再填写它的九位编号。只处理这个详情，不点商品框。')
+        label('单件处理时，先在智赢打开要处理的商品，再在下栏填写它的九位编号。')
         target=ttk.Entry(box);target.pack(fill='x')
-        label('旧断点自动备份。不会重新提交旧任务。若有未保存修改，请先在智赢核实。')
+        label('“仅处理已选一件”优先找回旧结果。仅在确认旧批未成功时使用“单件重新取图”，会重新发送修图请求。原断点自动备份。')
         def apply(mode):
             if self.busy:return
             old=skip.get().strip();new=target.get().strip()
@@ -279,9 +279,9 @@ class App:
                 messagebox.showwarning('只解除保护','请清空跳过编号，此操作不新增跳过记录。',parent=win);return
             if mode=='scan' and (old or new):
                 messagebox.showwarning('从头扫描','两栏留空即可重新扫描。如要加入跳过名单，请点“跳过并自动继续”。',parent=win);return
-            if mode=='detail' and not product_id(new):
-                messagebox.showwarning('核对编号','请输入已打开的下一件商品编号。',parent=win);return
-            if mode!='detail' and new:
+            if mode in ('detail','retake') and not product_id(new):
+                messagebox.showwarning('核对编号','请在第二栏输入智赢已打开的商品编号。',parent=win);return
+            if mode not in ('detail','retake') and new:
                 messagebox.showwarning('已填写下一件','请点“仅处理已选一件”，或清空第二栏。',parent=win);return
             if mode=='auto' and not product_id(old):
                 messagebox.showwarning('核对编号','请输入要跳过的商品编号。',parent=win);return
@@ -298,18 +298,30 @@ class App:
                     win.destroy();self.summary.set('已取消手动跳过 '+old+'，保留原任务记录。')
                 except Exception as exc:messagebox.showerror('操作未完成',str(exc),parent=win)
                 return
-            action={'scan':'从第一页首件扫描当前分类全部商品','auto':'重扫当前分类并继续','detail':'只处理已打开的 '+new,'reset':'只解除保护，留在工作台'}[mode]
-            if not messagebox.askokcancel('请确认',('本轮跳过 '+old if old else '不新增跳过记录')+'。'+action+'。',parent=win):return
+            retake=None
+            if mode=='retake':
+                if old:
+                    messagebox.showwarning('单件重新取图','请清空第一栏，只在第二栏填写商品编号。',parent=win);return
+                try:retake=retake_candidate(ROOT,new)
+                except Exception as exc:
+                    messagebox.showerror('暂不能重新取图',str(exc),parent=win);return
+                msg=('商品 '+new+' · 原图 '+str(retake['count'])+' 张\n原图号 '+retake['image_turn_token']+
+                     '\n\n仅在确认原批未成功、没有正在生成的任务或未处理草稿时继续。网页未找到图号也可能是旧记录未加载。'+
+                     '\n\n将重新核对原批，仍找不到才重新复制全部原图、写入修图提示词并发送。可能重复消耗额度。后续会按单件流程保存图片和文案。')
+                if not messagebox.askokcancel('确认单件重新取图',msg,parent=win,default='cancel'):return
+            else:
+                action={'scan':'从第一页首件扫描当前分类全部商品','auto':'重扫当前分类并继续','detail':'只处理已打开的 '+new,'reset':'只解除保护，留在工作台'}[mode]
+                if not messagebox.askokcancel('请确认',('本轮跳过 '+old if old else '不新增跳过记录')+'。'+action+'。',parent=win):return
             try:
                 with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
-                    dest=manual_release(ROOT,report,old,new)
+                    dest=manual_release(ROOT,report,old,new,retake=retake)
             except Exception as exc:
                 messagebox.showerror('操作未完成',str(exc),parent=win);return
             win.destroy();self.summary.set('导航保护已解除，工作台保持打开。')
             self.logline('已备份断点 '+str(dest)+'；跳过 '+(old or '无'))
             if mode in ('auto','scan'):self.batch_limit.set('全部');self.start_batch()
-            elif mode=='detail':self.start_batch(manual_pid=new)
-        for mode,text in [('scan','从头扫描'),('auto','跳过并自动继续'),('detail','仅处理已选一件'),('reset','只解除保护'),('undo','取消跳过')]:
+            elif mode in ('detail','retake'):self.start_batch(manual_pid=new)
+        for mode,text in [('scan','从头扫描'),('auto','跳过并自动继续'),('detail','仅处理已选一件'),('retake','单件重新取图'),('reset','只解除保护'),('undo','取消跳过')]:
             ttk.Button(box,text=text,command=lambda m=mode:apply(m)).pack(side='left',padx=3,pady=10)
         skip.focus_set()
 
@@ -363,14 +375,20 @@ class App:
         total=r.get('target_count') or r.get('limit') or '全部';completed=r.get('completed_count',0);pid=r.get('current_product_id','—')
         phase=PHASES.get(r.get('phase'),r.get('phase','检查'))
         detail=r.get('error') or r.get('detail','')
-        if r.get('elapsed') and r.get('status')=='running' and r.get('phase') in ('image_send','image_generate','image_download','image_return','image_submit','copy'):detail+=' · 本阶段 '+str(r['elapsed'])+' 秒'
+        if r.get('elapsed') and r.get('status')=='running' and r.get('phase') in ('image_recheck','image_confirm','image_send','image_generate','image_download','image_return','image_submit','copy'):detail+=' · 本阶段 '+str(r['elapsed'])+' 秒'
         self.summary.set(f'连续处理 {completed}/{total} 已完成 · 商品 {pid} · {phase}'+(' | '+detail if detail else ''))
         for item in self.tree.get_children():self.tree.delete(item)
         for row in r.get('products',[]):
             im={'completed':'完成','reused':'旧状态已核实','pending':'待处理'}.get(row.get('image'),'待处理')
             co={'completed':'完成','reused':'旧状态已核实','pending_review':'提交待复核','preserved':'保留已有文案','pending':'待处理'}.get(row.get('copy'),'待处理')
             self.tree.insert('','end',values=(str(row.get('index'))+' · '+str(row.get('product_id')),('跳过 · '+str(row.get('skip_reason','')) if row.get('status')=='skipped' else f'图片：{im} | 文案：{co}')),tags=('done' if row.get('status')=='completed' else 'stop' if row.get('status')=='stopped' else 'todo',))
-        self.tree.insert('','end',values=(phase,str(r.get('status','running'))),tags=('stop' if r.get('status')=='stopped' else 'todo',))
+        if r.get('phase') in ('image_recheck','image_confirm','image_send','image_generate','image_download'):
+            proof=r.get('input_proof') or {}
+            if r['phase']=='image_recheck':
+                self.tree.insert('','end',values=('旧任务 · 本轮没有重新发图','仅按原图号核对结果，找不到就跳过'))
+            elif proof.get('full_text_matched'):
+                self.tree.insert('','end',values=('本次发送前核对','已复制 %s 张 · 豆包显示 %s 张 · 修图提示词全文一致'%(proof['clipboard_count'],proof['send_count'])))
+        self.tree.insert('','end',values=(phase,detail or str(r.get('status','running'))),tags=('stop' if r.get('status')=='stopped' else 'todo',))
         self.tree.yview_moveto(1)
     def start_source_only(self):
         if self.busy:return
@@ -635,13 +653,13 @@ class App:
                     except Exception:pass
                     self.logline('自动修图：'+str(r.get('status'))+' '+str(r.get('send_error',r.get('error','')))+'\n报告：data/auto_draft_result.json')
                     ok=image_step_ok('image_send',r)
-                    if ok:self.summary.set('已自动点击发送一次；开始自动检测生成状态。')
+                    if ok:self.summary.set('只读复核原结果。' if r.get('send_origin')=='external_result_verified' else '已执行发送一次，正在核对生成状态。')
                     elif r.get('phase')=='send_not_ready':
                         gate={'prompt_footer_not_matched':'提示词末行未完整显示','attachment_outline_not_matched':'附件轮廓未识别','attachment_count_mismatch':'附件数量不匹配','attachment_upload_not_clear':'附件仍在加载或状态不明','send_button_not_matched':'发送按钮未识别','send_button_not_blue':'发送按钮未就绪','toolbar_not_matched':'输入框工具栏未识别','composer_border_not_matched':'输入框边框未识别','send_button_wrong_location':'按钮位置不确定','attachment_position_invalid':'附件位置不确定','ambiguous_send_buttons':'多个按钮候选'}.get(r.get('send_failed_gate'),'发送条件未核实')
                         self.summary.set('未发送：'+gate+'。请保留原草稿；可用继续当前任务（恢复），不会重复粘贴。')
                     elif r.get('paste_dispatched') and not r.get('prompt_paste_intent'):self.summary.set('附件数量或上传状态未核实，已停止；没有粘贴提示词或发送。'+str(r.get('error','')))
                     else:self.summary.set('自动发送未确认；查看豆包及报告，勿重复粘贴或发送。')
-                    if ok:self.start_generation_watch(r)
+                    if ok:self.start_generation_watch(r,resume=r.get('send_origin')=='external_result_verified')
                     else:self.root.deiconify()
                     continue
                 if typ=='generation_done':
@@ -698,7 +716,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.17')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.18')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -755,7 +773,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.17','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.18','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -765,7 +783,7 @@ class App:
         from generation_watch import REPORT
         self.busy=True;self.set_prompt_enabled(False)
         for b in self.buttons:b.config(state='disabled')
-        self.visible_task.begin('图片生成检测');self.summary.set('正在恢复原对话监控，不重新发送。' if resume else '等待豆包建立正式对话并生成；如图片被输入框遮挡，自动滚动到最新回复。')
+        self.visible_task.begin('图片生成检测');self.summary.set('只读复核原对话结果，不重新上传或发送。' if resume else '核对本次发送后的生成状态和批次标记。')
         def work():
             try:
                 r=run_request(ROOT,image_request('image_generate',draft,resume=resume))
@@ -893,7 +911,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.17','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.18','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

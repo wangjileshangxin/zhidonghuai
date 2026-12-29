@@ -78,7 +78,18 @@ def image_status_ok(name,r):
 def image_step_ok(name,r):
     """One transition criterion used by both controllers; identity is checked by Request."""
     if not image_status_ok(name,r):return False
-    if name=='image_send':return r.get('send_dispatched') is True
+    if name=='image_send':
+        if r.get('send_dispatched') is not True:return False
+        if not r.get('fixed_chat_id'):return True
+        if r.get('send_origin')=='external_result_verified':
+            return r.get('program_clicked_send') is False and len(r.get('external_turn_checks',[]))==2
+        proof=r.get('input_proof') or {}
+        return (r.get('paste_dispatched') is True and r.get('prompt_paste_dispatched') is True
+                and r.get('send_intent') is True and r.get('phase')=='await_generation'
+                and proof.get('full_text_matched') is True and proof.get('run_id')==r.get('run_id')
+                and proof.get('image_turn_token')==r.get('image_turn_token') and r.get('image_turn_token') is not None
+                and type(r.get('count')) is int and r['count']>0
+                and proof.get('clipboard_count')==proof.get('preview_count')==proof.get('send_count')==r['count'])
     if name=='image_download':return r.get('downloaded_count')==r.get('count') and isinstance(r.get('count'),int)
     return True
 
@@ -96,7 +107,7 @@ def copy_request(run_id,mode='',expected_product=None):
     return Request('copy','amazon_copy_flow.py',tuple(args),folder+'/completion.json',780,expected,run_id,folder+'/report.json',True)
 
 def progress_key(r):
-    return tuple(r.get(k) for k in ('phase','status','downloaded_count','draft_step','current_erp_field','wait_seconds','erp_field_state','task_route'))+tuple(
+    return tuple(r.get(k) for k in ('phase','status','preview_count','preview_clear','downloaded_count','draft_step','current_erp_field','wait_seconds','erp_field_state','task_route'))+tuple(
         (r.get(k) or {}).get(v) for k,v in (('browser_source_diagnostics','bridge_phase'),('browser_source_diagnostics','available_sections'),('doubao_reply_diagnostics','state'),('save_diagnostics','state')))
 
 def run_request(root,request,*,log_dir=None,progress=lambda r,elapsed:None,require_zero=False):
@@ -143,5 +154,5 @@ def run_request(root,request,*,log_dir=None,progress=lambda r,elapsed:None,requi
         raise StepStopped(request.script+' 报告身份未核实：'+str(r.get('error') or r.get('status') or '不属于本任务')[:600])
     # An apparent success with a failed process is not permission to continue.
     success=(image_status_ok(request.name,r) if request.name in IMAGE_WORKERS else r.get('status') in ('submission_ui_completed','already_saved','copy_test_passed','amazon_source_saved'))
-    if code!=0 and (require_zero or success):raise StepStopped(request.script+' 停止：'+str(r.get('error') or r.get('status') or code))
+    if code!=0 and (require_zero or success):raise StepStopped(request.script+' 停止：'+str(r.get('error') or r.get('send_error') or r.get('status') or code))
     return r
