@@ -47,7 +47,7 @@ def _cards(gray, x, y, right, scale):
     return rows[0] if len(rows)==1 else []
 
 
-def inspect_frame(rgb, templates=ROOT/'send_templates', diagnostics=None,anchor=None):
+def inspect_frame(rgb, templates=ROOT/'send_templates', diagnostics=None,anchor=None,bound_cards=None):
     rgb=np.asarray(rgb,dtype=np.uint8);gray=cv2.cvtColor(rgb,cv2.COLOR_RGB2GRAY)
     H,W=gray.shape
     if diagnostics is None:diagnostics={}
@@ -87,20 +87,25 @@ def inspect_frame(rgb, templates=ROOT/'send_templates', diagnostics=None,anchor=
         note(4,'send_button_not_blue',blue_ratio=round(float(blue.mean()),3),send_score=round(ss,3),toolbar_score=round(score,3),toolbar_rect=[x,y,w,h],scale=s)
         if blue.mean()<.30:continue
         # The user-observed composer has a top outline above the thumbnails.
-        cards=_cards(gray,x,y,sx+sw,s);method='original_contours'
+        if bound_cards is not None:
+            cards=bound_cards;method='edge_dom'
+            if not cards or not all(x-40*s<=l and l+cw<=sx+sw+40*s and 0<=t<t+ch<=y-25*s
+                                    for l,t,cw,ch in cards):continue
+        else:cards=_cards(gray,x,y,sx+sw,s);method='original_contours'
         if not cards and score>=.95 and ss>=.96:
             from send_evidence import anchored_cards
             cards=anchored_cards(rgb,x,y,sx+sw,s);method='anchored_rounded_cards'
         note(5,'attachment_outline_not_matched',visible_thumbnail_count=len(cards),toolbar_score=round(score,3),toolbar_rect=[x,y,w,h],scale=s,send_score=round(ss,3))
         if not cards:continue
-        cy=cards[0][1]; top=max(0,cy-round(25*s)); stop=max(top,cy-round(5*s))
+        cy=min(c[1] for c in cards); top=max(0,cy-round(25*s)); stop=max(top,cy-round(5*s))
         edge=rgb[top:stop,x:min(W,sx+sw-round(20*s))].astype('int16')
         note(6,'composer_border_not_matched',visible_thumbnail_count=len(cards),card_locator=method,toolbar_score=round(score,3),toolbar_rect=[x,y,w,h],scale=s,send_score=round(ss,3))
-        if not edge.size:continue
-        rr,gg,bb=edge.transpose(2,0,1)
-        if ((bb-rr>12)&(gg-rr>5)).mean(axis=1).max()<.45:continue
+        if bound_cards is None:
+            if not edge.size:continue
+            rr,gg,bb=edge.transpose(2,0,1)
+            if ((bb-rr>12)&(gg-rr>5)).mean(axis=1).max()<.45:continue
         note(7,'attachment_position_invalid',toolbar_score=round(score,3),toolbar_rect=[x,y,w,h],scale=s,send_score=round(ss,3))
-        if cy+cards[0][3]>=y-round(60*s):continue
+        if bound_cards is None and cy+cards[0][3]>=y-round(60*s):continue
         footer_box=(max(0,x-round(5*s)),max(0,y-round(105*s)),min(W,sx+sw),max(0,y-round(8*s)))
         fx,fy,fr,fb=footer_box; footer=gray[fy:fb,fx:fr]
         f6=_match(footer,refs['footer6'],s)
@@ -188,12 +193,21 @@ class SendCheck:
         return True
     def observe(self,count):
         self.last_diagnostic={};self.scroll_candidate=None;self.last_preview=None
-        rgb,origin=self.capture();v=inspect_frame(rgb,self.a.root/'send_templates',diagnostics=self.last_diagnostic)
+        rgb,origin=self.capture();options={}
+        if getattr(self.a,'dom_preview',False) is True:
+            bound=self.a.send_cards(rgb.shape)
+            if not bound or len(bound)!=count:
+                self.last_diagnostic.update(gate='attachment_count_mismatch',visible_thumbnail_count=len(bound or []))
+                return None
+            fresh,new_origin=self.capture()
+            if new_origin!=origin or fresh.shape!=rgb.shape:return None
+            rgb=fresh;options['bound_cards']=bound
+        v=inspect_frame(rgb,self.a.root/'send_templates',diagnostics=self.last_diagnostic,**options)
         if not v and self.image_turn_token and self.last_diagnostic.get('gate')!='ambiguous_send_buttons':
             g=getattr(self.a,'last_composer_geometry',None)
             if isinstance(g,dict) and tuple(g.get('screen_origin',()))==tuple(origin) and getattr(self.a,'cfg',{}).get('browser')=='edge':
                 x,y,w,h=g['toolbar_rect']
-                v=inspect_frame(rgb,self.a.root/'send_templates',diagnostics=self.last_diagnostic,anchor=(x,y,w/328))
+                v=inspect_frame(rgb,self.a.root/'send_templates',diagnostics=self.last_diagnostic,anchor=(x,y,w/328),**options)
                 if v:self.last_diagnostic['toolbar_locator']='composer_plus'
         # Retain only a bounded composer crop in memory; never save account,
         # sidebar, address bar, or the entire browser screenshot.

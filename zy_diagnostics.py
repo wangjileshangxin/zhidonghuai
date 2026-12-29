@@ -4,7 +4,7 @@ import re,json,hashlib,zipfile
 from datetime import datetime
 
 SOURCES=('batch_workflow.py','workflow_console.py','auto_draft.py','zy_diagnostics.py',
-         'deferred_images.py','batch_paste.py','attachment_check.py','image_stage.py','next_product.py')
+         'deferred_images.py','batch_paste.py','attachment_check.py','image_stage.py','next_product.py','clipboard_transfer.py','auto_send.py')
 FLAGS=set("""paste_dispatched prompt_copied prompt_verified prompt_paste_intent prompt_paste_dispatched
     send_intent send_dispatched program_clicked_send generation_submitted generation_submitted_by_program
     remote_submitted erp_modified return_authorized attachment_preview_verified upload_ui_clear empty_layout
@@ -14,7 +14,7 @@ NUMBERS=set("""index current_index limit count target_count list_total skipped_c
     clipboard_count expected_attachment_count visible_thumbnail_count preview_count downloaded_count
     observed_saved_image_count loading_thumbnail_count unknown_thumbnail_count verified_file_count""".split())
 CODES=set("""run_id version navigation_mode next_product_id job_id image_job_id blocking_job_id stage status phase image copy skip_phase
-    clipboard_source clipboard_format reason action product_id current_product_id blocking_product_id""".split())
+    attachment_source editor_attachment_state isolated_previous_id isolated_previous_reason clipboard_source clipboard_format reason action product_id current_product_id blocking_product_id""".split())
 
 def compact(r):
     if not isinstance(r,dict):return {}
@@ -77,7 +77,7 @@ def export(root,target,source=False):
             if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
                 missing.append(name);continue
             payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.21',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
+    summary=dict(version='V1.12.22',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
                  omitted=missing,source_files=list(payload))
     payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:

@@ -46,6 +46,29 @@ def edge_geometry(values,s):
         placeholder_rect=[px,py,round(180*k),round(24*k)],
         toolbar_rect=[px,py+round(42*k),round(328*k),round(23*k)])
 
+def editor_attachments(values,width,height):
+    """Convert only live, fully visible, non-overlapping composer cards to client pixels."""
+    import math
+    if not isinstance(values,list) or len(values)!=9:return None
+    w,h,k,x,y,right,bottom,control,info=values
+    if not isinstance(info,dict) or info.get('state')!='loaded' or control=='busy':return []
+    number=lambda v:type(v) in (int,float) and math.isfinite(v)
+    if not all(number(t) for t in values[:7]) or not (.6<=k<=2.1 and abs(width-w*k)<=10
+            and -2<=height-h*k<=300*k and 0<=x<right<=w and 0<=y<bottom<=h):return []
+    rects=info.get('rects')
+    if not isinstance(rects,list) or not 1<=len(rects)<=20:return []
+    cards=[]
+    for rect in rects:
+        if not isinstance(rect,list) or len(rect)!=4 or not all(map(number,rect)):return []
+        a,t,r,s=rect
+        if not (x-40<=a and a+r<=right+40 and 0<=t<t+s<=y+15 and
+                36<=r<=120 and 36<=s<=120 and .85<=r/s<=1.15):return []
+        a,t,r,s=round(a*k),round(height-(h-t)*k),round(r*k),round(s*k)
+        if not (0<=a<a+r<=width and 0<=t<t+s<=height and 30<=min(r,s)<=max(r,s)<=160):return []
+        if any(a<u+i and u<a+r and t<v+j and v<t+s for u,v,i,j in cards):return []
+        cards.append((a,t,r,s))
+    return cards
+
 def matching_paths(actual,expected):
     # Windows path comparison, order retained.
     import ntpath
@@ -128,6 +151,10 @@ class WindowsAdapter:
                                 fresh=local_screenshot(page,Path(td))
                                 require(fresh.get('status')=='saved_local_only' and all(s[key]==fresh[key] for key in ('width','height','screen_origin')),'浏览器位置发生变化')
                                 s=fresh
+                                self.editor_cards=editor_attachments(values,s['width'],s['height'])
+                                if self.editor_cards is not None:
+                                    values=values[:8]
+                                    diag.update(editor_attachment_state='loaded' if self.editor_cards else 'unresolved')
                                 control='unknown'
                                 if isinstance(values,list) and len(values)==8 and values[-1] in ('voice','busy','unknown','image_ready','chat_ready'):
                                     values,control=values[:7],values[-1]

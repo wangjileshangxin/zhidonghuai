@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.21'
+VERSION='V1.12.22'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -492,11 +492,45 @@ def blocker_note(ctx):
         return label+' · '+str(state)[:250]
     return '仅找到原图准备记录，未核实发送状态。'
 
-def park_blocker(root,report,ctx,*,unsent=False):
+def _manual_draft(root,report,old,cur):
+    """A navigation skip only permits detaching its own pre-prompt attempt."""
+    from datetime import datetime
+    from image_stage import load_job
+    from auto_draft import unsent_attachment
+    data=Path(root)/'data'
+    if not product_id(old) or not product_id(cur) or old==cur:return
+    p=data/'manual_holds'/(old+'.json')
+    if not p.is_file() or p.is_symlink() or p.parent.is_symlink():return
+    if (report.get('stage')!='batch_workflow' or report.get('status')!='running'
+            or report.get('current_product_id')!=cur or report.get('phase')!='image_history'
+            or not report.get('products') or report['products'][-1].get('product_id')!=cur
+            or report['products'][-1].get('status')!='running' or read(data/REPORT)!=report):return
+    marker=read(p);key=marker.get('backup','')
+    if (marker.get('stage')!='manual_release' or marker.get('status')!='released'
+            or marker.get('product_id')!=old or not re.fullmatch('[a-f0-9]{32}',key)):return
+    action=data/'navigation_backups'/key/'action.json'
+    if not action.is_file() or action.is_symlink() or action.parent.is_symlink() or read(action)!=marker:return
+    if ((data/'pending_image_switch.json').exists() or (data/'deferred_images'/(old+'.json')).exists()
+            or _held(root,old) or (data/'task04a_result.json').is_symlink()):return
+    ctx=load_job(root);job=ctx['job']
+    if (ctx['product_id']!=old or ctx['platform']!='豆包' or not 1<=ctx['count']<=20
+            or (job/'review_results'/'.operation.lock').exists()):return
+    draft=unsent_attachment(ctx)
+    if not draft or datetime.fromisoformat(marker['at'])<datetime.fromisoformat(draft['finished_at']):return
+    return ctx,marker,draft
+
+def park_blocker(root,report,ctx,*,unsent=False,manual=None):
     """Archive the active pointer last. The original job and batch remain intact."""
     from deferred_images import reports
-    root=Path(root);data=root/'data';old,cur=blocked_pair(report)
-    require(blocking_context(root,report)==ctx,'旧商品任务已变化，未暂存。')
+    root=Path(root);data=root/'data'
+    if manual:
+        require(not unsent,'跳过不能授权发送。')
+        old,cur=ctx['product_id'],report['current_product_id']
+        def unchanged():return _manual_draft(root,report,old,cur)==manual
+    else:
+        old,cur=blocked_pair(report)
+        def unchanged():return blocking_context(root,report)==ctx
+    require(unchanged(),'旧商品任务已变化，未暂存。')
     from auto_draft import unsent_attachment
     blocker_note(ctx)
     draft=unsent_attachment(ctx) if unsent else None
@@ -509,6 +543,10 @@ def park_blocker(root,report,ctx,*,unsent=False):
     key=uuid.uuid4().hex
     backup=slot/('hold_'+key)
     backup.mkdir()
+    if manual:
+        for name,record in [('manual',manual[1]),('draft',manual[2])]:
+            write_json(backup/(name+'.json'),record)
+            require(read(backup/(name+'.json'))==record,'手动跳过备份核实失败。')
     if draft:
         write_json(backup/'draft.json',draft)
         require(read(backup/'draft.json')==draft,'未能备份未发草稿。')
@@ -521,10 +559,11 @@ def park_blocker(root,report,ctx,*,unsent=False):
         if p.exists():(backup/filename).write_bytes(p.read_bytes())
     why=dict(product_id=old,job_id=j.name,reason='operator_parked',at=now(),count=ctx['count'],
              previous_batch=report['run_id'],continue_product=cur,backup=backup.name,unsent_confirmed=bool(draft))
+    if manual:why['manual_skip_backup']=manual[1]['backup']
     write_json(slot/'original_run.json',prior['task03e6_run'])
     write_json(slot/'reason.json',why)
     require(read(slot/'reason.json')==why and read(slot/'original_run.json')==prior['task03e6_run']
-            and blocking_context(root,report)==ctx and reports(data)==prior,'记录已变化，未移动旧任务。')
+            and unchanged() and reports(data)==prior,'记录已变化，未移动旧任务。')
     require(not draft or draft==unsent_attachment(ctx),'草稿记录已变化，未移动旧任务。')
     (data/'task04a_result.json').rename(slot/('task04a_'+key+'.json'))
     if draft:write_json(backup/'parked.json',why)
@@ -790,6 +829,19 @@ def _skip_reason(root,pid,phase,exc):
 def _prepare_queue(ops,pid,progress):
     from deferred_images import prepare,PreviousDownloadBlocked
     from image_stage import StageError
+    data=Path(ops.root)/'data';pointer=data/'task04a_result.json'
+    if pointer.is_file() and (data/REPORT).is_file():
+        previous=read(pointer).get('product_id')
+        if product_id(previous) and previous!=pid and (data/'manual_holds'/(previous+'.json')).is_file():
+            snapshot=read(data/REPORT)
+            try:manual=_manual_draft(ops.root,snapshot,previous,pid)
+            except (ValueError,TypeError,AttributeError,KeyError,OSError,StageError):manual=None
+            if manual:
+                ops.verify_product(pid)
+                park_blocker(ops.root,snapshot,manual[0],manual=manual)
+                progress(phase='image_history',isolated_previous_id=previous,isolated_previous_reason='manual_unsent',
+                         detail='已单独暂存手动跳过商品 '+previous+' 的未发草稿，继续 '+pid)
+                ops.verify_product(pid)
     try:
         prepare(ops,pid,progress,image_history,protect_other_active_draft)
     except PreviousDownloadBlocked as exc:

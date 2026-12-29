@@ -118,7 +118,7 @@ def prepare(a,ctx,paths,*,force_shell=False):
     require(source_files_match(paths,ctx['files']),'待粘贴的归档文件与本批原图不一致。')
     reason=''
     try:
-        if force_shell:raise ValueError('原剪贴板粘贴后一直为空，改用归档文件')
+        if force_shell:raise ValueError('从本批归档文件重新复制')
         sequence=verified_source_sequence(ctx)
         require(a.sequence()==sequence,'智赢原剪贴板序号已经变化。')
         snapshot=read_file_clipboard(a)

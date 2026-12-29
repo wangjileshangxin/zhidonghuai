@@ -168,10 +168,15 @@ class AutoAdapter(PromptAdapter):
         from attachment_check import inspect_attachments
         from image_stage import require
         self.guard()
+        if self.edge_input() is True and getattr(self,'editor_cards',None) is not None:
+            require(self.editor_cards,'网页附件尚未就绪、被遮挡或位置不明，未继续。')
+            return list(self.editor_cards)
         g=self.last_composer_geometry;rgb=self.last_composer_frame
         return inspect_attachments(rgb,g['placeholder_rect'],g['toolbar_rect'])
     def verify_preview(self,count):
         from attachment_check import upload_evidence
+        if getattr(self,'dom_preview',False) is True:
+            require(getattr(self,'editor_cards',None),'网页附件证据已变化，未写入提示词。')
         evidence=upload_evidence(self.last_composer_frame,self.cards(),count)
         require(evidence['upload_ui_clear'],'当前输入框附件数量不符、仍在上传或状态不明，停止提示词粘贴。')
         return evidence
@@ -181,7 +186,14 @@ class AutoAdapter(PromptAdapter):
         require(empty_composer(self.last_composer_frame,g['placeholder_rect'],g['toolbar_rect']) and not self.cards(),'当前豆包输入框未核实为空白新草稿，未粘贴图片。')
     def prepare_image_clipboard(self,ctx,paths):
         from clipboard_transfer import prepare
-        return prepare(self,ctx,paths)
+        return prepare(self,ctx,paths,force_shell=bool(ctx.get('fixed_chat_id')))
+    def send_cards(self,shape):
+        from task04_ads import _edge_extension
+        from batch_paste import editor_attachments
+        self.guard();require(self.edge_input() and self.empty_address(),'固定修图对话已变化。')
+        values=_edge_extension(self.root,self.h,editor_cid=self.fixed_chat_id,action='attachments')
+        self.guard();require(self.empty_address(),'核对附件时对话已变化。')
+        return editor_attachments(values,shape[1],shape[0])
     def edge_input(self):
         return getattr(self,'cfg',{}).get('browser')=='edge' and bool(getattr(self,'fixed_chat_id',None))
     def editor_action(self,action,prompt=''):
@@ -253,6 +265,8 @@ class AutoAdapter(PromptAdapter):
                 cards=self.cards()
                 g=self.last_composer_geometry;frame=self.last_composer_frame
                 ev=upload_evidence(frame,cards,count)
+                source='edge_dom' if isinstance(getattr(self,'editor_cards',None),list) and self.editor_cards else 'visual'
+                ev['attachment_source']=source
                 if cards and not seen:
                     seen=True
                     # First card may appear near the initial deadline. Extend
@@ -264,13 +278,14 @@ class AutoAdapter(PromptAdapter):
                     'remaining_seconds':round(max(0,deadline-time.monotonic()),2)})
                 if callable(getattr(self,'preview_progress',None)):self.preview_progress(ev)
                 if ev['upload_ui_clear']:
-                    l,t=cards[0][:2];r=max(x+w for x,y,w,h in cards);b=max(y+h for x,y,w,h in cards)
+                    l=min(c[0] for c in cards);t=min(c[1] for c in cards);r=max(x+w for x,y,w,h in cards);b=max(y+h for x,y,w,h in cards)
                     crop=frame[t:b,l:r].copy()
                     steady=last_cards==cards and last is not None and last.shape==crop.shape and band_change(last,crop)<=.012
                     if not steady:clear_since=time.monotonic();clear_streak=1
                     else:clear_streak+=1
                     last=crop;last_cards=cards
                     if clear_streak>=3 and time.monotonic()-clear_since>=1.0 and time.monotonic()<deadline:
+                        self.dom_preview=source=='edge_dom'
                         return pt,{**vis,**ev,'stable_observations':clear_streak,'stable_clear_seconds':round(time.monotonic()-clear_since,2)}
                 else:last=None;last_cards=None;clear_since=None;clear_streak=0
             except Exception as e:
@@ -488,6 +503,7 @@ def attempt_send(ctx,r,a,send_factory=None):
     checker.image_turn_token=ctx.get('image_turn_token')
     if not send_factory and ctx.get('fixed_chat_id') and ctx.get('prompt'):
         checker.expected_draft=ctx['prompt']
+        a.dom_preview=(r.get('post_image_visual') or {}).get('attachment_source')=='edge_dom'
     r.update(phase='wait_send_ready',auto_send_requested=True,send_dispatched=False,send_intent=False)
     r.pop('send_error',None);r.pop('finished_at',None)
     for k in ('send_failed_gate','send_last_diagnostic','send_preview_file'):r.pop(k,None)

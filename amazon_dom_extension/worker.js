@@ -230,7 +230,8 @@ function extractDoubaoDraft(geometryOnly=false,action='inspect',expectedUrl='',p
   const e=nodes[0];
   if(geometryOnly){
     const value=e.tagName==='TEXTAREA'?e.value:e.innerText;
-    if(typeof value!=='string'||value.trim()||e.querySelector('img,video,audio'))return {...base,status:'draft'};
+    const readingCards=action==='attachments';
+    if(typeof value!=='string'||(!readingCards&&value.trim())||e.querySelector('img,video,audio'))return {...base,status:'draft'};
     const r=e.getBoundingClientRect(),css=getComputedStyle(e);
     const x=r.left+(parseFloat(css.paddingLeft)||0),y=r.top+(parseFloat(css.paddingTop)||0);
     const hit=document.elementFromPoint(x+90,y+12);
@@ -258,9 +259,40 @@ function extractDoubaoDraft(geometryOnly=false,action='inspect',expectedUrl='',p
     }
     const shown=n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden';
     if(box&&[...box.querySelectorAll('[aria-busy=true],[role=progressbar],[data-testid*=stop],button,[role=button]')].some(n=>shown(n)&&(n.matches('[aria-busy=true],[role=progressbar],[data-testid*=stop]')||/停止生成|停止回答|停止输出/.test(n.innerText||''))))busy=true;
-    if(action!=='inspect'){
+    // Never return an image URL, a filename or editor text in a geometry probe.
+    // Bind each thumb to this one composer, excluding previous messages.
+    function attachments(){
+      if(!box||box.querySelector('[data-message-author-role],[data-testid="message-list"]'))return null;
+      const rects=[],scope=box.getBoundingClientRect();
+      const card='[data-testid="attachment-image-card"],[data-testid*="attachment-image"],[data-testid*="upload-image"],[data-testid*="image-preview"]';
+      const images=[...box.querySelectorAll('img')].filter(im=>{
+        const q=im.getBoundingClientRect();
+        return shown(im)&&q.width>=30&&q.height>=30&&q.bottom<=r.top+15&&
+          !im.closest('aside,nav,[role=menu],[role=dialog]');
+      });
+      const holders=[...box.querySelectorAll(card)].filter(n=>shown(n)&&!n.parentElement.closest(card));
+      if(!holders.length&&!images.length)return null;
+      const problem='[aria-busy=true],[role=progressbar],[data-status=uploading],[data-status=error],[data-status=failed],[data-testid*=progress],[aria-label*="上传失败"]';
+      if(busy||[...box.querySelectorAll(problem)].some(shown)||/上传失败|重新上传|正在上传/.test(box.innerText||''))return {state:'pending'};
+      if(holders.some(n=>!images.some(im=>n.contains(im))))return {state:'pending'};
+      for(const im of images){
+        const q=im.getBoundingClientRect();
+        if(!im.complete||!im.naturalWidth||!im.naturalHeight||q.width<36||q.width>120||
+           q.height<36||q.height>120||q.left<scope.left-1||q.right>scope.right+1||
+           q.top<scope.top-1||q.top<0||q.right>innerWidth||getComputedStyle(im).opacity==='0')return {state:'pending'};
+        const target=document.elementFromPoint(q.left+q.width/2,q.top+q.height/2);
+        if(!target||!box.contains(target))return {state:'covered'};
+        if(!im.closest(card)&&!/^blob:|^data:image\//.test(im.currentSrc||im.src)&&
+           !im.parentElement.querySelector('button,[aria-label*="删除"],[aria-label*="移除"]'))return null;
+        rects.push([q.left,q.top,q.width,q.height]);
+      }
+      rects.sort((a,b)=>Math.abs(a[1]-b[1])>5?a[1]-b[1]:a[0]-b[0]);
+      return rects.length&&rects.length<=20?{state:'loaded',rects}:{state:'pending'};
+    }
+    if(action!=='inspect'&&!readingCards){
       const exact=()=>location.href.replace('https://www.doubao.com/','https://doubao.com/').replace(/\/$/,'')===expectedUrl&&document.hasFocus()&&document.visibilityState==='visible';
-      if(!exact()||busy||!['focus','write'].includes(action))return {...base,status:'blocked'};
+      const current=attachments();
+      if(!exact()||busy||(current&&current.state!=='loaded')||!['focus','write'].includes(action))return {...base,status:'blocked'};
       e.focus({preventScroll:true});
       const empty=()=>!(e.tagName==='TEXTAREA'?e.value:e.innerText).trim();
       if(!exact()||document.activeElement!==e||!e.isConnected||!empty())return {...base,status:'not_focused'};
@@ -271,7 +303,12 @@ function extractDoubaoDraft(geometryOnly=false,action='inspect',expectedUrl='',p
         if(!exact()||!e.isConnected||norm(e.tagName==='TEXTAREA'?e.value:e.innerText)!==norm(prompt))return {...base,status:'write_uncertain'};
       }
     }
-    return {...base,status:'ok',geometry:[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom,busy?'busy':voice?'voice':layout||'unknown']};
+    const geometry=[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom,busy?'busy':voice?'voice':layout||'unknown'];
+    if(action==='inspect'||readingCards){
+      const cards=attachments();
+      if(cards||readingCards)geometry.push(cards||{state:'missing'});
+    }
+    return {...base,status:'ok',geometry};
   }
   if(!document.hasFocus() || !(document.activeElement===e||e.contains(document.activeElement)))
     return {...base,status:'not_focused'};
