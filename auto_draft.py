@@ -22,6 +22,33 @@ def load_state(ctx):
 def publish(ctx,r):
     r={**r,'updated_at':now()};write_json(state_path(ctx),r);write_json(ctx['root']/'data'/REPORT,r);return r
 
+def fixed_editor_idle(rgb,geometry,visual,v,templates):
+    # A stop indication always wins. Unknown toolbar layout alone is not evidence of idle.
+    mic=v.get('mic_score') or 0
+    stop=v.get('stop_score') or 0
+    if v.get('state')=='generating' or visual.get('editor_control')=='busy' or stop>=.86:
+        return False
+    if mic>=.90 and mic-stop>=.10:return True
+    if visual.get('locator')!='edge_dom' or not visual.get('editor_right'):return False
+    from generation_watch import refs
+    from generation_vision import grayscale,match
+    k=visual['editor_scale'];x=visual['editor_right'];y=geometry['placeholder_rect'][1]
+    area=rgb[max(0,y+round(21*k)):y+round(96*k),max(0,x-round(90*k)):x+round(48*k)]
+    if not area.size:return False
+    gray=grayscale(area);icons=refs(str(templates))
+    def score(name):
+        return max((m[0] for f in (.8,.9,.95,1,1.05,1.1,1.2) if (m:=match(gray,icons[name],k*f))),default=0)
+    mic=score('mic');stop=score('stop')
+    visual.update(local_mic_score=round(mic,3),local_stop_score=round(stop,3))
+    if stop>=.86:return False
+    if visual.get('editor_control')=='voice':
+        visual['idle_evidence']='voice_control'
+        return True
+    if mic>=.90 and mic-stop>=.10:
+        visual['idle_evidence']='editor_microphone'
+        return True
+    return False
+
 class AutoAdapter(PromptAdapter):
     def open_fresh(self):
         # Start a new conversation in the verified existing Doubao tab.
@@ -55,7 +82,8 @@ class AutoAdapter(PromptAdapter):
             cards=self.cards()
             empty=empty_composer(rgb,g['placeholder_rect'],g['toolbar_rect'])
             v=inspect_frame(rgb,1,self.root/'generation_templates')
-            idle=v.get('mic_score',0)>=.90 and v.get('mic_score',0)-v.get('stop_score',0)>=.10 and v.get('state')!='generating'
+            idle=fixed_editor_idle(rgb,g,visual,v,self.root/'generation_templates')
+            visual['idle_verified']=idle
             obs={'state':v.get('state'),'mic_score':v.get('mic_score'),'stop_score':v.get('stop_score'),'visible_cards':len(cards),'empty_layout':bool(empty),'focused_once':focused,**visual}
             self.fixed_idle_diagnostics.append(obs)
             require(not cards,'固定豆包对话仍有附件草稿，未清除或粘贴')
@@ -73,6 +101,8 @@ class AutoAdapter(PromptAdapter):
                     self.guard();require(self.empty_address(),'固定豆包对话地址变化')
                     self.click(pt);focused=True;obs['focus_recovery_clicked']=True
             time.sleep(min(.4,max(0,deadline-time.monotonic())))
+        if self.fixed_idle_diagnostics and not self.fixed_idle_diagnostics[-1].get('idle_verified'):
+            raise RuntimeError('固定对话已定位，未核实语音输入按钮或仍在生成。未粘贴或发送，请查看 fixed_idle_diagnostics。')
         raise RuntimeError('固定豆包对话在30秒内未核实为空白且空闲的输入框；未清除、粘贴或发送，请检查草稿及生成状态')
     def composer_band(self,pt):
         """Read a bounded local region immediately above the verified composer."""

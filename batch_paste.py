@@ -127,7 +127,11 @@ class WindowsAdapter:
                                 fresh=local_screenshot(page,Path(td))
                                 require(fresh.get('status')=='saved_local_only' and all(s[key]==fresh[key] for key in ('width','height','screen_origin')),'浏览器位置发生变化')
                                 s=fresh
+                                control='unknown'
+                                if isinstance(values,list) and len(values)==8 and values[-1] in ('voice','busy','unknown'):
+                                    values,control=values[:7],values[-1]
                                 pt,v=edge_geometry(values,s)
+                                diag.update(editor_right=round(values[5]*values[2]),editor_scale=values[2],editor_control=control)
                             except Exception as exc:
                                 diag['reason']=str(exc)[:180]
                                 if i>=2 or '草稿' in str(exc):raise StageError('Edge 输入框检查失败，'+diag['reason']) from exc

@@ -235,7 +235,18 @@ function extractDoubaoDraft(geometryOnly=false) {
     const x=r.left+(parseFloat(css.paddingLeft)||0),y=r.top+(parseFloat(css.paddingTop)||0);
     const hit=document.elementFromPoint(x+90,y+12);
     if((visualViewport&&visualViewport.scale!==1)||!hit||!(e===hit||e.contains(hit)))return {...base,status:'covered'};
-    return {...base,status:'ok',geometry:[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom]};
+    // Read only control labels around the editor, never chat text.
+    let voice=false,busy=false;
+    for(const button of document.querySelectorAll('button,[role="button"],[aria-label],[title],[data-testid]')){
+      const q=button.getBoundingClientRect(),cx=q.left+q.width/2,cy=q.top+q.height/2;
+      if(q.width<10||q.width>90||q.height<10||q.height>70||cy<y+18||cy>y+100||cx<r.right-86||cx>r.right+45)continue;
+      const top=document.elementFromPoint(cx,cy);
+      if(!top||!button.contains(top))continue;
+      const label=['aria-label','title','data-testid'].map(k=>button.getAttribute(k)||'').join(' ');
+      if(/停止生成|停止回答|中断生成|停止输出|stop[-_ ]?(generat|response|output)|stop_button/i.test(label))busy=true;
+      if(!button.disabled&&button.getAttribute('aria-disabled')!=='true'&&/语音输入|语音转文字|麦克风|voice[-_ ]?input|microphone|dictation/i.test(label))voice=true;
+    }
+    return {...base,status:'ok',geometry:[innerWidth,innerHeight,devicePixelRatio,x,y,r.right,r.bottom,busy?'busy':voice?'voice':'unknown']};
   }
   if(!document.hasFocus() || !(document.activeElement===e||e.contains(document.activeElement)))
     return {...base,status:'not_focused'};
