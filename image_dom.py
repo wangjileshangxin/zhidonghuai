@@ -1,3 +1,4 @@
+from pathlib import Path
 import time,json,secrets,base64
 from http.server import HTTPServer
 from task04_browser import extension_pin
@@ -44,33 +45,71 @@ def read_turn(root,cid,token,count,index=-1,*,background=False):
     if r.parts and v.get('status')=='ok':v['raw']=base64.b64decode(''.join(r.parts),validate=True)
     return v
 
+def checked_prefix(ctx,previous):
+    """Only contiguous, previously archived extension files; no unresolved mouse action."""
+    from image_stage import read_limited
+    items=previous.get('gallery_items') or []
+    n=previous.get('downloaded_count')
+    require(type(n) is int and 0<=n<ctx['count'] and n==len(items) and not previous.get('download_file')
+            and previous.get('click_intent') is False,'下载记录有点击或数量不符，未重试')
+    paths=set();seen={f['sha256'] for f in ctx['files']}
+    if n:
+        require(previous.get('mode')=='extension_images' and previous.get('status')=='stopped_before_click'
+                and previous.get('manual_test') is False and previous.get('current_turn_verified') is True
+                and previous.get('conversation_binding')=='generation_record'
+                and previous.get('erp_modified') is False and previous.get('finished_at')
+                and previous.get('conversation_id')==previous.get('fixed_chat_id')==ctx.get('fixed_chat_id')
+                and ctx.get('image_turn_token') and previous.get('image_turn_token')==ctx['image_turn_token'],
+                '历史图号或对话未核实，未续下')
+    for i,item in enumerate(items,1):
+        meta=item.get('metadata') or {}
+        require(item.get('index')==i and item.get('status')=='download_file_observed' and item.get('source_file')=='extension'
+                and item.get('click_intent') is False and meta.get('format') in ('JPEG','PNG','WEBP'),'旧文件来源或索引不明确')
+        path=ctx['job']/('scheme_b_result_%03d'%i+FORMATS[meta['format']])
+        require(path.resolve()==path and Path(item.get('download_file',''))==path,'旧文件路径异常')
+        actual=decode_image(read_limited(path))
+        require(actual==meta and actual['sha256'] not in seen and max(actual['width'],actual['height'])>=1000,
+                '旧文件已变化、尺寸不足或重复')
+        seen.add(actual['sha256']);paths.add(path)
+    require(set(ctx['job'].glob('scheme_b_result*'))==paths,'还有未核实的图片文件，保留现场')
+    return items
+
+
 def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot,*,activate=None):
     from gallery_vision import tooltip
     from generation_watch import address_state
     import numpy as np
     from PIL import ImageGrab
     n=ctx['count'];hashes={f['sha256'] for f in ctx['files']}
-    out.update(mode='extension_images',gallery_items=[]);save()
+    items=out.setdefault('gallery_items',[])
+    hashes.update(x['metadata']['sha256'] for x in items)
+    out.update(mode='extension_images');save()
     def guard():
         ob.guard();require(address_state(ob.address())==('chat',cid),'下载期间修图对话变化')
-    for i in range(n):
+    for i in range(len(items),n):
         q={}
         if activate:
             out.update(phase='background_read',background_index=i+1);save()
             try:q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i,background=True)
             except (OSError,ValueError) as exc:q={'status':type(exc).__name__}
+            if q.get('reason')=='ambiguous_layers' or q.get('status')=='ambiguous_layers':
+                # The old preview can remain stacked for a few frames. Read once more, no click.
+                out.setdefault('layer_rechecks',[]).append(i+1);save()
+                time.sleep(.5)
+                q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i,background=True)
             q['background_read']=True
             if q.get('status')!='ok' or not q.get('raw'):
                 reason=q.get('reason') or q.get('status')
                 out.setdefault('fallbacks',[]).append(dict(index=i+1,reason=reason));save()
-                require(reason not in ('ambiguous','changed','duplicate_marker','duplicate_source','reply_boundary','ambiguous_layers') and not str(reason).startswith('image_count_'),'本批网页图片归属不明确，未点击')
-                if not i:return None
+                require(reason not in ('ambiguous','changed','duplicate_marker','duplicate_source','reply_boundary','image_after_marker') and not str(reason).startswith('image_count_'),'本批网页图片归属不明确，未点击')
+                if not i and not (n>1 and q.get('card_only') is True and q.get('status')=='ok'):return None
                 if ob is None:ob=activate()
                 q={}
         if not q:
             guard()
             q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i)
             guard();require(q.get('status')=='ok','扩展未找到本批第%d张图：%s'%(i+1,q.get('status')))
+        require(not q.get('card_only') or not q.get('raw'),'同位置多个图层，拒绝使用未核实的资源')
         raw=q.get('raw');src=None
         if raw:
             meta=decode_image(raw)
@@ -96,6 +135,12 @@ def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot,*,activate=None):
                 pt=(round(x+dx*s),round(bottom-24*s));ob.move(pt);time.sleep(.8)
                 if proof(pt) and proof(pt):break
             else:raise RuntimeError('已定位第%d张，但未确认原图下载提示，未点击'%(i+1))
+            if q.get('card_only'):
+                # Resolve the same token and count again at the actual click location.
+                again=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i)
+                guard()
+                require(again.get('status')=='ok' and all(q[k]==again.get(k) for k in ('rect','dpr','vw','vh'))
+                        and proof(pt),'下载前本批图片或按钮已变化，未点击')
             require(snapshot(folder)==before,'下载目录变化')
             out.update(click_intent=True,phase='extension_hover_download');save()
             ob.click_download(pt,cid)

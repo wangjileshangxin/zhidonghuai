@@ -141,10 +141,18 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
         from gallery_download import MAX_GALLERY_COUNT
         require(ctx['platform']=='豆包' and 1<=ctx['count']<=MAX_GALLERY_COUNT,'方案B支持豆包1至20张；其他数量保留手动下载。')
         p=ctx['job']/'visual_download.json'
+        prev=None;prefix=[]
         if p.exists():
             prev=read(p);identity(ctx,prev);require(prev.get('run_id')==uid,'旧下载记录与本次不一致。')
             require(not prev.get('click_intent'),'已有下载点击或结果不明；禁止自动重复点击。')
+            from image_dom import checked_prefix
+            prefix=checked_prefix(ctx,prev)
+            require(not prefix or not manual,'已下载部分结果，只能按原自动批次续下')
+            import uuid
+            write_json(ctx['job']/('download_before_retry_'+uuid.uuid4().hex+'.json'),prev)
         out={'version':VERSION,'stage':'visual_download','job_id':job,'run_id':uid,'product_id':ctx['product_id'],'count':ctx['count'],'platform':ctx['platform'],'status':'checking','manual_test':manual,'click_intent':False,'downloaded_count':0,'erp_modified':False,'actual_result_count_verified':False,'quality_verified':False,'started_at':now(),'viewport_events':[]}
+        if prefix:
+            out.update(downloaded_count=len(prefix),gallery_items=prefix,reused_files=len(prefix))
         def save():write_json(p,out);write_json(ctx['root']/'data'/REPORT,out)
         save()
         try:
@@ -167,7 +175,10 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
             from deferred_images import result_observer
             def activate():
                 ob=result_observer(observer_factory,ctx,resume_target(ctx,a),fixed and not manual,out)
-                if fixed:ob.image_turn_token=token;ob.fixed_count=ctx['count']
+                if fixed:
+                    ob.image_turn_token=token;ob.fixed_count=ctx['count']
+                    if prev and not manual and address_state(ob.address())!=('chat',bound):
+                        ob.select_fixed_resume(bound)
                 return ob
             if fixed and not manual:
                 from image_dom import collect
@@ -189,6 +200,13 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
                     return download(ctx,ob,cid,folder,before,out,save,wait,snapshot,ob.vertical_info,origin,frame)
                 from gallery_download import gallery_session
                 return gallery_session(ctx,ob,cid,folder,before,out,save,wait,snapshot)
+            if fixed and not manual and any(x.get('reason')=='ambiguous_layers' for x in out.get('fallbacks',[])):
+                # Bring an older reply into view by exact token, then independently
+                # verify it in every foreground frame before using the native button.
+                from image_dom import read_turn
+                q=read_turn(ctx['root'],cid,token,1,0)
+                require(q.get('status') in ('ok','ambiguous_layers'),'本批图号未重新定位，未点击')
+                out['layer_fallback']='verified_original_button';save()
             templates=ctx['root']/'generation_templates'
             locate=lambda frame:geometry(frame,templates,True) if fixed else geometry(frame,templates)
             frame,origin=ob.frame(cid);settle_left=0

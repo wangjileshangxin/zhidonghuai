@@ -1162,7 +1162,14 @@ class GridNavigator:
         finally:self.click_plan=None
         deadline=self.clock()+45;previous=None;last_reason='等待详情编号变化'
         while self.clock()<deadline:
-            if g.GetForegroundWindow()!=erp.h:raise NavigationStopped('点击后智赢失去前台，结果待核实；禁止再次点击。')
+            if g.GetForegroundWindow()!=erp.h:
+                # The click is already committed. Never send a second one.
+                previous=None
+                until=min(deadline,self.clock()+3)
+                while self.clock()<until and not stop() and g.GetForegroundWindow()!=erp.h:
+                    self.sleep(.2)
+                if stop() or g.GetForegroundWindow()!=erp.h:
+                    raise NavigationStopped('点击后智赢失去前台，结果待核实；禁止再次点击。')
             try:
                 candidate=ERP(self.root)
                 require((candidate.h,candidate.pid)==fresh.window,'智赢窗口已变化。')

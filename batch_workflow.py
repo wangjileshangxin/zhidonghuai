@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.16'
+VERSION='V1.12.17'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 class BatchStopped(RuntimeError):pass
@@ -35,7 +35,6 @@ def manual_release(root,expected,skip='',target=''):
     require(not target or product_id(target),'请核对打开的九位商品编号。')
     require(not target or skip!=target,'不能处理刚刚跳过的商品。')
     require((read(latest) if latest.exists() else None)==expected,'批次已变化，请重新打开跳过窗口。')
-    if target:require(not (data/'manual_holds'/(target+'.json')).exists(),'目标在手动跳过名单中，请另选商品。')
     archive=data/'navigation_backups'/uuid.uuid4().hex
     archive.mkdir(parents=True)
     if latest.exists():
@@ -138,11 +137,18 @@ def _gallery_retry(g,d):
     from generation_watch import automatic_completion
     return (automatic_completion(g) and g.get('current_turn_verified') is True
         and d.get('stage')=='visual_download' and d.get('status')=='stopped_before_click'
-        and d.get('phase')=='gallery_scan' and d.get('mode')=='horizontal_gallery'
+        and ((d.get('phase')=='gallery_scan' and d.get('mode')=='horizontal_gallery')
+             or (d.get('conversation_binding')=='generation_record' and not d.get('download_file')
+                 and d.get('phase') in ('background_read','foreground_fallback','locate_image',
+                                         'hover_image','hover_download','reveal_latest_result','extension_hover_download')))
         and d.get('manual_test') is False and d.get('current_turn_verified') is True
         and d.get('click_intent') is False and d.get('erp_modified') is False
-        and d.get('downloaded_count')==0 and d.get('gallery_items')==[]
-        and d.get('gallery_navigation')==[] and bool(d.get('finished_at'))
+        and ((d.get('downloaded_count')==0 and d.get('gallery_items')==[])
+             or (d.get('mode')=='extension_images' and type(d.get('downloaded_count')) is int
+                 and 0<d['downloaded_count']<g['count'] and isinstance(d.get('gallery_items'),list)
+                 and len(d['gallery_items'])==d['downloaded_count']
+                 and all(x.get('source_file')=='extension' and x.get('click_intent') is False for x in d['gallery_items'])))
+        and d.get('gallery_navigation',[])==[] and bool(d.get('finished_at'))
         and all(g.get(k) and g[k]==d.get(k) for k in ('job_id','product_id','platform','count','run_id','fixed_chat_id','conversation_id','image_turn_token')))
 
 def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False):
@@ -212,7 +218,11 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
             # return directory, lock or submit record is allowed above.
             from generation_watch import can_reobserve_completed
             retry=(job/'visual_download.json').exists()
-            if retry:require(_gallery_retry(g,read(job/'visual_download.json')),'旧下载不可重试')
+            if retry:
+                from image_dom import checked_prefix
+                prior=read(job/'visual_download.json')
+                require(_gallery_retry(g,prior),'旧下载不可重试')
+                checked_prefix(c,prior)
             require(g.get('stage')=='generation_watch' and (retry or g.get('status')=='generation_unconfirmed' or can_reobserve_completed(c,g)) and g.get('finished_at') and g.get('downloaded_count')==0 and g.get('erp_modified') is False,'旧生成状态无法安全恢复')
             require(g.get('fixed_chat_id')==g.get('conversation_id')==c['fixed_chat_id'] and g.get('image_turn_token')==c['image_turn_token'],'旧生成对话或批号不符')
             if retry:return {'resume_gallery':True,'job_id':job.name,'product_id':pid,'count':c['count'],'run_id':uid}
@@ -341,35 +351,101 @@ def _isolate(root,failed=None):
                reason='generation_failed' if failed else 'dialog_changed',error=g.get('error'),at=now()))
     require(read(p)==a and read(gp)==g and not any((j/k).exists() for k in IMAGE_ATTEMPTS[3:]),'任务状态已变化，未移出')
     prefix='duplicate_active_' if duplicate else 'task04a_'
+    if not duplicate and (data/'task03e6_run.json').is_file():
+        original=read(data/'task03e6_run.json')
+        if original.get('product_id')==pid and original.get('folder')==a.get('source_folder'):
+            write_json(dest/'original_run.json',original)
     p.rename(dest/(prefix+uuid.uuid4().hex+'.json'))
     return pid
 
-def _restore_focus_job(root,pid):
-    data=Path(root)/'data';dest=data/'task04a_result.json'
-    slot=data/'skipped_products'/pid
-    if dest.exists() or not slot.is_dir() or (data/'pending_image_switch.json').exists():return
-    saved=list(slot.glob('task04a_*.json'))
-    if len(saved)!=1 or not (slot/'reason.json').is_file():return
-    why=read(slot/'reason.json')
-    if why.get('reason')!='generation_failed' or why.get('error')!='原豆包浏览器暂时失焦。':return
-    a=read(saved[0]);cid=_fixed_image(data)
-    if not cid or a.get('product_id')!=pid or a.get('fixed_chat_id')!=cid:return
-    j=Path(a['job_folder']);base=Path(read_config(data/'config.json')['output']).expanduser()
-    if not j.is_dir() or j.is_symlink() or j.resolve().parent!=base.resolve()/pid/'image_jobs' or j.name!=why.get('job_id'):return
-    if any((j/k).exists() for k in IMAGE_ATTEMPTS[3:]):return
-    original=read(data/'task03e6_run.json')
-    if original.get('product_id')!=pid or original.get('folder')!=a.get('source_folder') or original.get('count')!=a.get('count'):return
+class ParkedNotReady(BatchStopped):
+    """The old job stays parked. No browser or ERP action was taken."""
+
+
+def _retry_candidate(root,pid):
+    """Check a parked task without changing any active pointers."""
     from deferred_images import same_preparation
-    if not same_preparation(read(data/'image_baselines'/j.name/'task04a_result.json'),a):return
+    from image_stage import _validated_job
+    data=root/'data';slot=data/'skipped_products'/pid
+    saved=list(slot.glob('task04a_*.json'))
+    require(not slot.is_symlink() and len(saved)==1 and not saved[0].is_symlink(),'待恢复任务不唯一')
+    a=read(saved[0]);why=read(slot/'reason.json')
+    j=Path(a['job_folder']);cid=_fixed_image(data)
+    require(cid and cid==a.get('fixed_chat_id') and pid==a['product_id']==why['product_id'] and
+            j.name==why['job_id'] and a.get('image_turn_token') and not j.is_symlink(),'原对话或商品归档不一致')
+    require(why.get('reason') in ('generation_failed','partial_download','dialog_changed'),'旧回传凭据未通过，不重复导入')
+    require(not (data/'pending_image_switch.json').exists() and not (data/'deferred_images'/(pid+'.json')).exists(),'存在待核实的任务切换或回传')
+    require(not any((j/k).exists() for k in IMAGE_ATTEMPTS[4:]),'已进入智赢回传或提交，禁止重复操作')
+    # The active originals may already belong to another product. Only use
+    # the exact archived preparation and original report for this same job.
+    def originals():
+        for path in [data/'task03e6_run.json',slot/'original_run.json']:
+            if path.is_file() and not path.is_symlink():yield read(path)
+        for folder in sorted((data/'integrated_runs').glob('*'),reverse=True):
+            if folder.is_symlink() or not (folder/'task04a_result.json').is_file():continue
+            try:
+                if same_preparation(a,read(folder/'task04a_result.json')):
+                    yield read(folder/'task03e6_run.json')
+            except (ValueError,OSError):continue
+    original=next((v for v in originals() if v.get('product_id')==pid and v.get('folder')==a['source_folder']
+                   and v.get('count')==a['count'] and v.get('status')=='complete' and v.get('phase')=='done'),None)
+    require(original,'找不到本批原图归档报告，不重新发送')
+    c=_validated_job(root,a,original,read(data/'config.json'),active=True)
+    require(j==c['job'] and 1<=c['count']<=20 and c['platform']=='豆包','原任务路径或平台不一致')
     g=read(j/'generation.json')
-    if g.get('status')!='generation_unconfirmed' or g.get('downloaded_count')!=0 or g.get('error')!=why.get('error'):return
-    if not g.get('run_id') or not a.get('image_turn_token'):return
-    for rec in (g,read(j/'auto_draft.json'),read(j/'batch_paste_attempt.json')):
-        if (rec.get('product_id'),rec.get('job_id'),rec.get('run_id'),rec.get('image_turn_token'),rec.get('fixed_chat_id'),rec.get('erp_modified'))!=(pid,j.name,g['run_id'],a['image_turn_token'],cid,False):return
-        if rec is not g and rec.get('send_dispatched') is not True:return
-    require(not dest.exists() and read(saved[0])==a,'任务变化，未恢复')
-    saved[0].rename(dest)
-    return True
+    d=read(j/'visual_download.json') if (j/'visual_download.json').exists() else None
+    if why['reason']=='partial_download':
+        from image_dom import checked_prefix
+        require(d and why.get('downloaded_count')==d.get('downloaded_count') and why.get('count')==c['count'] and _gallery_retry(g,d),
+                '下载数量、点击状态或本批绑定不允许自动重试')
+        checked_prefix(c,d)
+    else:
+        require(not any(j.glob('scheme_b_result*')),'存在未核实结果，未重发')
+        require(d is None and g.get('status')=='generation_unconfirmed','生成记录已变化，未重发')
+    return saved[0],a,original,why,g,d
+
+
+def _restore_parked(ops,pid,progress):
+    root=Path(ops.root);data=root/'data'
+    from deferred_images import reports,same_preparation
+    from image_stage import StageError,load_job
+    errors=(StageError,BatchStopped,KeyError,ValueError,OSError,TypeError,AttributeError)
+    try:
+        saved,a,original,why,g,d=_retry_candidate(root,pid)
+    except errors as exc:
+        raise ParkedNotReady('本轮复核未通过，保留原任务：'+str(exc)) from exc
+    ops.verify_product(pid)
+    # _prepare_queue has already protected or deferred any active previous job.
+    before=reports(data);active=before['task04a_result']
+    if active and active.get('product_id')==pid and not same_preparation(active,a):
+        raise ParkedNotReady('当前编号另有活动任务，未覆盖')
+    snapshot=dict(before=before,preparation=a,original=original,reason=why,generation=g,download=d)
+    backup=saved.parent/('retry_'+uuid.uuid4().hex)
+    backup.mkdir()
+    write_json(backup/'before.json',snapshot)
+    require(read(backup/'before.json')==snapshot and reports(data)==before and read(saved)==a,
+            '恢复前记录变化，未切换任务')
+    dest=data/'task04a_result.json';src=data/'task03e6_run.json'
+    try:
+        write_json(src,original);write_json(dest,a)
+        c=load_job(root)
+        old=image_history(root,pid,allow_current_sent=True)
+        require(old and (old.get('resume_gallery') if d else old.get('resume_sent_generation'))
+                and old['run_id']==g['run_id'] and old['job_id']==c['job'].name==why['job_id'],
+                '不能核实原发送记录，不新建任务')
+        require(read(saved)==a and read(dest)==a and read(src)==original and read(c['job']/'generation.json')==g
+                and (not d or read(c['job']/'visual_download.json')==d),'恢复期间任务发生变化')
+        saved.rename(backup/saved.name)
+    except errors as exc:
+        require(reports(data) in (before,dict(task04a_result=active,task03e6_run=original),
+                                   dict(task04a_result=a,task03e6_run=original)),'活动任务已变化，停止恢复')
+        write_json(src,before['task03e6_run'])
+        if active is None:dest.unlink(missing_ok=True)
+        else:write_json(dest,active)
+        raise ParkedNotReady('本轮无法续接原批次，保留原任务：'+str(exc)) from exc
+    progress(phase='image_history',job_id=old['job_id'],detail='重新排队 '+pid+'，仅续接原批次，不重发')
+    return old
+
 
 def _held(root,pid):
     return any((Path(root)/'data'/'skipped_products'/pid).glob('task04a_*.json'))
@@ -498,11 +574,16 @@ def _park_download(root,pid,*,blocked_job=None):
         require(list(dest.glob('task04a_*.json'))==entries and read(entries[0])==prior
                 and read(dest/'reason.json')==why,'旧隔离记录已变化，未切换任务。')
     prefix='duplicate_active_' if duplicate else 'task04a_'
+    if not duplicate and (data/'task03e6_run.json').is_file():
+        original=read(data/'task03e6_run.json')
+        if original.get('product_id')==pid and original.get('folder')==a.get('source_folder'):
+            write_json(dest/'original_run.json',original)
     p.rename(dest/(prefix+uuid.uuid4().hex+'.json'))
     return reason
 
 def _skip_reason(root,pid,phase,exc):
     msg=str(exc)
+    if isinstance(exc,ParkedNotReady):return msg
     if phase in ('image_download','image_history'):
         parked=_park_download(root,pid)
         if parked:return parked
@@ -630,7 +711,8 @@ class NativeOps:
         progress(phase='image_history');self.verify_product(pid)
         from deferred_images import prepare
         _prepare_queue(self,pid,progress)
-        old=image_history(self.root,pid,allow_current_unsent=True,allow_current_sent=True)
+        old=(_restore_parked(self,pid,progress) if _held(self.root,pid)
+             else image_history(self.root,pid,allow_current_unsent=True,allow_current_sent=True))
         resume_unsent=bool(old and old.get('resume_unsent_draft'))
         resume_sent=bool(old and old.get('resume_sent_generation'))
         resume_return=bool(old and old.get('resume_downloaded_return'))
@@ -672,7 +754,7 @@ class NativeOps:
             require(confirmed_image(result,pid,jid,n) and latest(c)==result,'图片保存仍未完整核实，不进入文案。')
             return result
         if gallery:
-            progress(phase='image_download',detail='恢复本批轮播下载，不重发')
+            progress(phase='image_download',detail='恢复本批图片下载，不重发')
             require(image_history(self.root,pid,allow_current_sent=True)==old,'旧任务已变化')
             d=step('image_download',manual=False)
         elif resume_return:
@@ -881,6 +963,7 @@ def can_restart_grid(previous,done,limit,root=None):
     return (tail.get('navigation_intent') is True and not tail.get('navigation_verified')
             and not tail.get('next_product_id') and previous.get('current_product_id')==tail['product_id']
             and (('商品列表出现多个完整红框' in str(previous.get('error')) and (tail.get('status')=='completed' or isolated_skip(root,tail)))
+                 or '点击后智赢失去前台，结果待核实' in str(previous.get('error'))
                  or '下一商品红框与刚点击的位置不一致' in str(previous.get('error'))
                  or previous.get('error')=='上次下一商品点击结果未核实，请先核对，不能重复点击。'))
 
@@ -919,7 +1002,8 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         require(product_id(manual_pid) and limit==1 and isinstance(previous,dict)
                 and previous.get('stage')=='manual_release' and previous.get('selected')==manual_pid,
                 '人工选择已变化，未处理。')
-    if isinstance(previous,dict) and previous.get('stage')=='manual_release':previous=None
+    release=previous if isinstance(previous,dict) and previous.get('stage')=='manual_release' else None
+    if release:previous=None
     historical_done=completed_product_index(root)
     navigation_block=bool(isinstance(previous,dict) and previous.get('limit')!=limit and previous.get('resume_navigation_intent') and not previous.get('resume_navigation_verified'))
     # A failed restart with a different quantity must not erase the earlier
@@ -946,6 +1030,13 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         for key in ('grid_retry_used','products','completed_count','current_product_id','current_index','list_total','target_count','first_product_id','start_navigation_intent','resume_navigation_intent','resume_navigation_verified','resume_navigation_from','resume_navigation_to'):
             if key in previous:out[key]=previous[key]
         if navigation_block:out['requested_limit']=limit;out['limit']=previous['limit']
+    # A list-change rescan belongs to the same start. Never retry a failed ID
+    # repeatedly in that start, even if a new product has been inserted.
+    skipped_this_run={}
+    for cycle in range(_rescan):
+        old_scan=read(folder/('rescan_'+str(cycle)+'.json'))
+        for item in old_scan.get('products',[]):
+            if item.get('status')=='skipped':skipped_this_run[item['product_id']]=item
     def update(**values):
         out.update(values,updated_at=now())
         out['completed_count']=sum(r.get('status')=='completed' for r in out['products'])
@@ -985,7 +1076,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     checkpoint()
         except RuntimeError as exc:
             if not (isinstance(ops,NativeOps) and row.get('navigation_intent') and not stop()
-                    and '下一商品红框与刚点击的位置不一致' in str(exc)):raise
+                    and any(k in str(exc) for k in ('下一商品红框与刚点击的位置不一致','点击后智赢失去前台，结果待核实'))):raise
             landed=ops.navigator.recover_arrival(out,stop)
             if not landed:raise
             new,ops.navigator.arrival_hash=landed
@@ -1139,16 +1230,30 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 if stop():update(status='operator_stopped',phase='complete',detail='已切换到新商品，但尚未处理。');break
                 continue
             hold=root/'data'/'manual_holds'/(pid+'.json')
-            if hold.exists():
+            prior_skip=skipped_this_run.get(pid)
+            marker=read(hold) if hold.exists() else None
+            if marker is not None:
+                require(marker.get('stage')=='manual_release' and marker.get('product_id')==pid
+                        and marker.get('status')=='released' and marker.get('backup'),'手动跳过记录异常')
+                if marker!=release and not prior_skip:
+                    ops.verify_product(pid)
+                    backup=root/'data'/'navigation_backups'/('retry_manual_'+uuid.uuid4().hex+'.json')
+                    backup.parent.mkdir(exist_ok=True,parents=True)
+                    require(read(hold)==marker,'手动跳过记录已变化')
+                    hold.rename(backup)
+                    row['retry_manual']=True
+            if prior_skip or (marker and marker==release):
                 ops.verify_product(pid)
                 row.update(status='skipped',skip_reason='人工跳过，待复核 '+pid,skip_phase='manual')
+                if prior_skip:
+                    for key in ('skip_reason','skip_phase','image','copy','image_job_id','image_count','copy_run_id'):
+                        if key in prior_skip:row[key]=prior_skip[key]
+                    row['already_attempted_this_run']=True
                 update(detail=row['skip_reason'])
                 if index+1==target:
                     update(status='completed',phase='complete');break
                 expected=navigate(row,plan)
                 continue
-            if _restore_focus_job(root,pid):
-                update(detail='恢复原批次，仅核对生成结果，不重新发送')
             review_path=root/'data'/'copy_review_queue'/(pid+'.json')
             if review_path.is_file() and restore_image is False:
                 saved=read(review_path)
@@ -1161,51 +1266,46 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                     if stop():update(status='operator_stopped',phase='complete');break
                     expected=navigate(row,plan)
                     continue
-            reason='已移出活动任务，保留旧记录' if _held(root,pid) else None
-            if reason:
-                update(phase='image_history')
-                try:
-                    prior=read(root/'data'/'skipped_products'/pid/'reason.json')
-                    if prior.get('product_id')==pid and prior.get('reason')=='partial_download' and isinstance(prior.get('error'),str) and prior['error']:
-                        reason=prior['error']
-                except (OSError,ValueError,AttributeError):pass
-            if not reason:
-                try:
-                    if restore_image:
-                        im=ops.reuse_checkpoint_image(pid,row,progress)
-                        require(confirmed_image(im,pid,row.get('image_job_id'),row.get('image_count')),'原图片批次核实失败。')
-                    else:
-                        im=ops.image(pid,progress)
-                    require(confirmed_image(im,pid),'图片保存未核实。')
-                    count_only=im.get('status')=='submission_count_accepted' or im.get('current_image_count_only_verified') is True
-                    row.update(image='reused' if im.get('reused_saved_image') else 'completed',image_job_id=im['job_id'],image_count=im['count'])
-                    if count_only:row.update(image_verification='count_only',image_content_verified=False,image_server_save_verified=False)
-                    update(job_id=im['job_id'],image_count=im['count'])
-                    co=ops.copy(pid,progress);require(confirmed_copy(co,pid),'文案五框保存未核实。')
-                    row.update(copy='preserved' if co.get('reused_existing_copy') else 'reused' if co.get('reused_saved_copy') else 'completed',copy_run_id=co.get('run_id') or co.get('prior_submit_run_id'))
-                    if co.get('reopen_evidence'):
-                        row['copy_verification']=co['reopen_evidence'].get('method')
-                        row['copy_server_save_verified']=False
-                    detail=('图片按数量通过，内容和服务器保存未核实；'+('保留已有文案' if co.get('reused_existing_copy') else '文案已按原流程处理')
-                            if count_only else ('保留已有五项文案；本次未独立核实保存回执' if co.get('reused_existing_copy') else '图片及五项文案保存界面均已核实'))
-                    update(phase='verify',detail=detail,copy_run_id=row['copy_run_id'])
-                    ops.verify_product(pid)
-                    row['status']='completed';update(completed_count=index+1)
-                except Exception as exc:
-                    if stop():raise
-                    reason=_skip_reason(root,pid,out['phase'],exc)
-                    if not reason and out['phase']=='copy':
-                        reason=source_problem(root,pid,out.get('copy_run_id'))
-                        if reason:row.update(copy='source_missing',copy_run_id=out['copy_run_id'])
-                    if not reason and out['phase']=='copy' and row.get('image') in ('completed','reused') and hasattr(ops,'erp'):
-                        reason=_copy_format_skip(root,pid,out.get('copy_run_id'))
-                        if reason:row.update(copy='invalid_reply',copy_run_id=out.get('copy_run_id'))
-                        review=None if reason else _copy_review(ops,pid,out.get('copy_run_id'))
-                        if review:
-                            row.update(copy='pending_review',copy_review=review,copy_run_id=review['copy_run_id'])
-                            write_json(root/'data'/'copy_review_queue'/(pid+'.json'),review)
-                            reason='文案已点提交，保存回执待复核。五框有值 %d/5，匹配 %d/5，不重发、不重提。'%(review['fields_present'],review['matched_fields'])
-                    if not reason:raise
+            reason=None
+            if _held(root,pid):
+                row['retry_parked']=True
+                update(phase='image_history',detail='本轮重新核对跳过商品 '+pid)
+            try:
+                if restore_image:
+                    im=ops.reuse_checkpoint_image(pid,row,progress)
+                    require(confirmed_image(im,pid,row.get('image_job_id'),row.get('image_count')),'原图片批次核实失败。')
+                else:
+                    im=ops.image(pid,progress)
+                require(confirmed_image(im,pid),'图片保存未核实。')
+                count_only=im.get('status')=='submission_count_accepted' or im.get('current_image_count_only_verified') is True
+                row.update(image='reused' if im.get('reused_saved_image') else 'completed',image_job_id=im['job_id'],image_count=im['count'])
+                if count_only:row.update(image_verification='count_only',image_content_verified=False,image_server_save_verified=False)
+                update(job_id=im['job_id'],image_count=im['count'])
+                co=ops.copy(pid,progress);require(confirmed_copy(co,pid),'文案五框保存未核实。')
+                row.update(copy='preserved' if co.get('reused_existing_copy') else 'reused' if co.get('reused_saved_copy') else 'completed',copy_run_id=co.get('run_id') or co.get('prior_submit_run_id'))
+                if co.get('reopen_evidence'):
+                    row['copy_verification']=co['reopen_evidence'].get('method')
+                    row['copy_server_save_verified']=False
+                detail=('图片按数量通过，内容和服务器保存未核实；'+('保留已有文案' if co.get('reused_existing_copy') else '文案已按原流程处理')
+                        if count_only else ('保留已有五项文案；本次未独立核实保存回执' if co.get('reused_existing_copy') else '图片及五项文案保存界面均已核实'))
+                update(phase='verify',detail=detail,copy_run_id=row['copy_run_id'])
+                ops.verify_product(pid)
+                row['status']='completed';update(completed_count=index+1)
+            except Exception as exc:
+                if stop():raise
+                reason=_skip_reason(root,pid,out['phase'],exc)
+                if not reason and out['phase']=='copy':
+                    reason=source_problem(root,pid,out.get('copy_run_id'))
+                    if reason:row.update(copy='source_missing',copy_run_id=out['copy_run_id'])
+                if not reason and out['phase']=='copy' and row.get('image') in ('completed','reused') and hasattr(ops,'erp'):
+                    reason=_copy_format_skip(root,pid,out.get('copy_run_id'))
+                    if reason:row.update(copy='invalid_reply',copy_run_id=out.get('copy_run_id'))
+                    review=None if reason else _copy_review(ops,pid,out.get('copy_run_id'))
+                    if review:
+                        row.update(copy='pending_review',copy_review=review,copy_run_id=review['copy_run_id'])
+                        write_json(root/'data'/'copy_review_queue'/(pid+'.json'),review)
+                        reason='文案已点提交，保存回执待复核。五框有值 %d/5，匹配 %d/5，不重发、不重提。'%(review['fields_present'],review['matched_fields'])
+                if not reason:raise
             if reason:
                 ops.verify_product(pid)
                 row.update(status='skipped',skip_reason=reason[:600],skip_phase=out['phase'])

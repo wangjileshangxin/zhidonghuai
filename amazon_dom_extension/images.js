@@ -4,11 +4,18 @@ async function imageTurn(job){
  const clean=s=>s.replace(/[\s\u200b\ufeff]/g,'').replace(/：/g,':');
  const excluded='[contenteditable=true],aside,nav,textarea,[data-message-author-role=user],[data-testid="attachment-image-card"],[data-testid="send_message"],[aria-hidden="true"]';
  const marker='本批完成:'+job.token;
- let pending=null,lastMove=-1,diag={};
+ let pending=null,lastMove=-1,diag={},layered=new Set();
+ function painted(e,box){
+   for(let n=e;n&&n!==box;n=n.parentElement){
+     const c=getComputedStyle(n);
+     if(n.hidden||c.display==='none'||c.visibility==='hidden'||c.opacity==='0')return false;
+   }
+   return true;
+ }
  let reason='no_images';
  function fail(s){reason=s;return null}
  function find(){
-  pending=null;diag={};
+  pending=null;diag={};layered=new Set();
   if(!same())return fail('chat_not_visible');
   const marks=[...document.querySelectorAll('p,span,div,li,code,strong')].filter(e=>!e.closest(excluded)&&e.children.length<16&&e.getClientRects().length&&e.textContent.length<180&&(clean(e.textContent)===marker||(!e.querySelector('img')&&clean(e.innerText||'').endsWith(marker)&&!e.innerText.includes('本批图号'))));
   const leaves=marks.filter(e=>!marks.some(m=>m!==e&&e.contains(m)));
@@ -22,7 +29,7 @@ async function imageTurn(job){
    const groups=[];
    for(const e of p.querySelectorAll('img')){
     const r=e.getBoundingClientRect();
-    if(r.width<96||r.height<96||e.closest('[role=button][aria-label="avatar"]')||getComputedStyle(e).visibility==='hidden')continue;
+    if(r.width<96||r.height<96||e.closest('[role=button][aria-label="avatar"]')||!painted(e,p))continue;
     if(!(e.compareDocumentPosition(m)&4))return fail('image_after_marker');
     let g=groups.find(g=>['left','top','width','height'].every(k=>Math.abs(g.r[k]-r[k])<3));
     if(!g){g={r,items:[]};groups.push(g)}
@@ -35,19 +42,24 @@ async function imageTurn(job){
    for(const g of groups){
     const src=e=>e.currentSrc||e.src;
     const ready=g.items.filter(e=>e.complete&&e.naturalWidth>=96&&e.naturalHeight>=96&&/^(https:|blob:)/.test(src(e)));
-    const web=ready.filter(e=>src(e).startsWith('https:'));
-    const options=web.length?web:ready;
-    if(!options.length){
-     const el=g.items[0],url=src(el)||'';
-     pending=el;
-     diag={position:result.length+1,total:groups.length,complete:!!el.complete,width:el.naturalWidth,height:el.naturalHeight,
-       scheme:url.startsWith('https:')?'https':url.startsWith('blob:')?'blob':url?'other':'empty'};
-     return fail('images_loading')
+    const options=ready;
+    // Never substitute the back layer while another layer is still loading.
+    if(options.length!==g.items.length){
+      pending=g.items.find(e=>!options.includes(e));
+      diag={position:result.length+1,total:groups.length};
+      return fail('images_loading');
     }
-    if(new Set(options.map(src)).size!==1)return fail('ambiguous_layers');
+    const sources=new Set(options.map(src));
     const e=options[0];
-    if(seen.has(src(e)))return fail('duplicate_source');
-    seen.add(src(e));result.push(e)
+    if(sources.size>1){
+      // Use this card only as a position for the site's own original-file action.
+      // Never fetch an arbitrary URL from a stack of overlapping layers.
+      layered.add(e);
+    }
+    if([...sources].some(u=>seen.has(u)))return fail('duplicate_source');
+    for(const u of sources)seen.add(u);
+    result.push(e)
+
    }
    return result;
   }
@@ -77,6 +89,7 @@ async function imageTurn(job){
  if(find()?.[i]!==el||!el.complete||!el.naturalWidth)return {status:'not_ready'};
  const rect=el.getBoundingClientRect(),src=el.currentSrc||el.src;
  const result={status:'ok',count:imgs.length,rect:[rect.left,rect.top,rect.right,rect.bottom],vw:innerWidth,vh:innerHeight,dpr:devicePixelRatio};
+ if(layered.has(el))return {...result,reason:'ambiguous_layers',card_only:true};
  if(Math.max(el.naturalWidth,el.naturalHeight)>=1000&&/^(https:|blob:)/.test(src)){
   try{
    const resp=await fetch(src,{signal:AbortSignal.timeout(6500),credentials:'same-origin'});
@@ -84,13 +97,13 @@ async function imageTurn(job){
     const blob=await resp.blob();
     if(blob.size<12582912){
      const uri=await new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(f.result);f.onerror=rej;f.readAsDataURL(blob)});
-     if(find()?.[i]!==el||(el.currentSrc||el.src)!==src)return {status:'changed'};
+     if(find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
      result.bytes=uri.split(',')[1];
     }
    }
   }catch{result.reason='fetch_failed'}
  }
- if(!same()||find()?.[i]!==el||(el.currentSrc||el.src)!==src)return {status:'changed'};
+ if(!same()||find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
  const r=el.getBoundingClientRect();result.rect=[r.left,r.top,r.right,r.bottom];
  if(!result.bytes&&!result.reason)result.reason=Math.max(el.naturalWidth,el.naturalHeight)<1000?'small_preview':'resource_unavailable';
  return result;
@@ -98,7 +111,7 @@ async function imageTurn(job){
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'dom-lazy-3',client_id:client,job_id:job.job_id};
+ const base={reader:'dom-layers-4',client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};
