@@ -68,7 +68,42 @@ def _rectangles(mask,shapes=None):
                 if not any(near(card,c,5) for c in out):out.append(card)
     return sorted(out,key=lambda c:(c.y,c.x))
 
-def _outlines(frame, shape=None, *, allow_missing=False):
+def _surface_cards(a,shape,known):
+    """Find real thumbnail edges when a thin grey stroke disappears on resize.
+
+    Require four measured transitions to a shared list background, at least
+    two surviving grey sides, and registration with an existing card.
+    """
+    import numpy as np
+    if not shape or not known:return []
+    # Sample the gallery gutters. Do not segment a white canvas or photo.
+    sample=a[::7,::7].reshape(-1,3)
+    colors,counts=np.unique(sample,axis=0,return_counts=True)
+    r,g,b=colors.T
+    likely=np.flatnonzero((counts>=.18*len(sample))&(r>=208)&(r<=g)&(g<=b)&(b-r>=4)&(b-r<=32))
+    if len(likely)!=1:return []
+    bg=(a==colors[likely[0]]).all(axis=2)
+    pad=np.pad(bg,1,constant_values=True)
+    edge=~bg & (pad[1:-1,:-2]|pad[1:-1,2:]|pad[:-2,1:-1]|pad[2:,1:-1])
+    found=[]
+    for c in _rectangles(edge,[shape]):
+        if any(near(c,d,5) for d in known):continue
+        if not any(abs(c.x-d.x)<=3 or abs(c.y-d.y)<=3 for d in known+found):continue
+        l,t,x,y=c.box
+        if abs(c.w-shape.w)>3 or abs(c.h-shape.h)>3 or y>=a.shape[0]:continue
+        # Clipped edges at a viewport boundary must have a physical rim.
+        sides=(a[t,l:x],a[y-1,l:x],a[t:y,l],a[t:y,x-1])
+        def grey(line):
+            rgb=np.median(line,axis=0)
+            return (80<=min(rgb) and max(rgb)<=215 and np.ptp(rgb)<=30
+                    and (np.max(abs(line-rgb),axis=1)<=5).mean()>=.94)
+        strokes=[grey(line) for line in sides]
+        if sum(strokes)<2 or (t==0 and not strokes[0]) or (l==0 and not strokes[2]):continue
+        if bg[t+3:y-3,l+3:x-3].mean()>.10:continue
+        found.append(c)
+    return found
+
+def _outlines(frame, shape=None, *, allow_missing=False, reference=None):
     import numpy as np
     a=np.asarray(frame.convert('RGB'),dtype='int16');r,g,b=a[:,:,0],a[:,:,1],a[:,:,2]
     red=(r>=160)&(g<=145)&(b<=145)&(r-g>=45)&(r-b>=45)
@@ -92,7 +127,7 @@ def _outlines(frame, shape=None, *, allow_missing=False):
     if not selected and not allow_missing:
         raise SelectionNotVisible('当前商品的完整红框不在列表可见区域。')
     s=selected[0] if selected else None
-    shapes=[s or shape] if s or shape else None
+    shapes=[reference] if reference else ([s or shape] if s or shape else None)
     lo,hi=a.min(axis=2),a.max(axis=2)
     gray=(hi-lo<=23)&(lo>=80)&(hi<=235)
     other=_rectangles(gray,shapes)
@@ -108,6 +143,8 @@ def _outlines(frame, shape=None, *, allow_missing=False):
         l,t,x,y=c.box
         edges=(light[t,l:x],light[y-1,l:x],light[t:y,l],light[t:y,x-1])
         if all(line.std()<=9 for line in edges):other.append(c)
+    if reference or s:
+        other.extend(_surface_cards(a,reference or s,other))
     if s is None:return None,other
     def disjoint(c):return c.x+c.w<=s.x+3 or s.x+s.w<=c.x+3 or c.y+c.h<=s.y+3 or s.y+s.h<=c.y+3
     return s,[s]+[c for c in other if disjoint(c)]
@@ -185,6 +222,151 @@ def same_slot_arrival(plan,frame,selected,cards):
         if choose_next(prior,cards,frame.size)!=goal:return False
     except NavigationStopped:return False
     return not any(c!=goal and tile_bytes(frame,c)==plan.target_hash for c in cards)
+
+def _selection_for_plan(frame,plan):
+    """Read a marker, permitting a broken horizontal stroke only with a bound slot."""
+    try:
+        marker,cards=detect_cards(frame)
+        return marker,cards,False
+    except SelectionNotVisible:
+        if plan is None or not plan.target or frame.size!=plan.size:raise
+        import numpy as np
+        t=plan.target
+        if min(t.w,t.h)<55 or min(t.x,t.y)<0 or t.x+t.w>frame.width or t.y+t.h>frame.height:raise
+        a=np.asarray(frame.convert('RGB'))
+        red=(a[:,:,0]>=220)&(a[:,:,1]<=55)&(a[:,:,2]<=55)
+        # Only use rails at the actual outside edges of the intended column.
+        # A single line, a coloured photo or another possible pair is ambiguous.
+        cols=np.flatnonzero(red.sum(axis=0)>=.6*t.h)
+        if len(cols)<2 or np.min(abs(cols-t.x))>2 or np.min(abs(cols-t.x-t.w+1))>2:raise
+        if any(min(abs(x-t.x),abs(x-t.x-t.w+1))>3 for x in cols):raise
+        rails=red[:,max(0,t.x-2):t.x+3].any(axis=1)&red[:,t.x+t.w-3:t.x+t.w+2].any(axis=1)
+        runs=np.flatnonzero(np.diff(np.r_[False,rails,False]))
+        spans=[(int(y),int(end)) for y,end in zip(runs[::2],runs[1::2]) if .6*t.h<=end-y<=1.15*t.h]
+        if len(spans)!=1:raise
+        y,end=spans[0]
+        marker=Card(t.x,y,t.w,end-y)
+        if not _covers_slot(marker,t):raise
+        region=red[y:end,t.x:t.x+t.w]
+        if max(region[:3].mean(axis=1).max(),region[-3:].mean(axis=1).max())<.85:raise
+        return marker,[],True
+
+def _slot_offsets(before, frame, pair):
+    """Estimate the common row translation from both pictures, never the rim."""
+    import numpy as np
+    radius=min(c.h for c in pair)//3
+    samples=[]
+    for c in pair:
+        # Keep the sampled pixels visible for every tested translation.
+        y0=max(c.y+6,radius)
+        y1=min(c.y+c.h-6,frame.height-radius)
+        if y1-y0<c.h//3:return []
+        box=(c.x+6,y0,c.x+c.w-6,y1)
+        ref=np.asarray(before.crop(box).convert('RGB'),dtype=np.int16)[::3,::4]
+        strip=np.asarray(frame.crop((box[0],y0-radius,box[2],y1+radius)).convert('RGB'),dtype=np.int16)
+        samples.append((ref,strip,y1-y0))
+    def score(i):
+        return sum(float(np.abs(a-b[i:i+h:3,::4]).mean()) for a,b,h in samples)
+    best=min(range(2*radius+1),key=score)-radius
+    return [0] if not best else [0,best]
+
+def _project(c,dy,size):
+    top=max(0,c.y+dy)
+    end=min(size[1],c.y+c.h+dy)
+    if end-top<2*c.h/3:return None
+    return Card(c.x,top,c.w,end-top)
+
+def _slot_matches(before,frame,slot,dy,marker=None):
+    """Compare the very same source pixels even if the list clipped a row."""
+    live=_project(slot,dy,frame.size)
+    if live is None:return False
+    ref=Card(live.x,live.y-dy,live.w,live.h)
+    if similar_tile(before,ref,frame,live):return True
+    if marker is None:return False
+    # The selection stroke itself can be painted over the interior.
+    # Exclude only thin pure-red strokes, never a whole banner or photo.
+    import numpy as np
+    from PIL import Image,ImageDraw
+    mask=Image.new('1',frame.size)
+    ImageDraw.Draw(mask).rectangle((marker.x,marker.y,marker.x+marker.w-1,marker.y+marker.h-1),outline=1,width=3)
+    a=np.asarray(frame.crop(live.box).convert('RGB')).copy()
+    red=(a[:,:,0]>=220)&(a[:,:,1]<=55)&(a[:,:,2]<=55)&np.asarray(mask.crop(live.box))
+    if not red.any():return False
+    b=np.asarray(before.crop(ref.box).convert('RGB'))
+    a[red]=b[red]
+    local=Card(0,0,live.w,live.h)
+    return similar_tile(Image.fromarray(b),local,Image.fromarray(a),local)
+
+def _covers_slot(marker,slot):
+    if not slot:return False
+    x,y,r,b=marker.box
+    l,t,u,v=slot.box
+    w=max(0,min(r,u)-max(x,l));h=max(0,min(b,v)-max(y,t))
+    return (w>=.65*max(marker.w,slot.w) and h>=.60*max(marker.h,slot.h)
+            and l<=marker.center[0]<u and t<=marker.center[1]<v)
+
+def _resolve_slot(plan,before,frame,marker,check):
+    """Use pre-click geometry for image identity and independent gray cards for navigation."""
+    a,t=plan.selected,plan.target
+    if (not a or not t or not plan.selected_hash or not plan.target_hash or
+            plan.selected_hash==plan.target_hash or tuple(plan.size)!=frame.size or
+            not _covers_slot(marker,t)):return None
+    pair=(a,t)
+    if any(c.x<0 or c.y<0 or c.w<55 or c.h<55 or c.x+c.w>frame.width or
+           c.y+c.h>frame.height for c in pair):return None
+    # Only immediate neighbours, including a verified wrap to the next row.
+    if not (abs(a.y-t.y)<=max(5,a.h*.05) and 0<=t.x-a.x-a.w<=a.w*.42 or
+            frame.width-a.x-a.w<=a.w*.35 and t.x<=a.w*.35 and a.h*.95<=t.y-a.y<=a.h*2.35):
+        return None
+    check.update(slot_verified=False,reference_available=before is not None)
+    def hashes(im):
+        return tile_bytes(im,a)==plan.selected_hash and tile_bytes(im,t)==plan.target_hash
+    if before is None:
+        if not hashes(frame):return None
+        offsets=[0]
+    else:
+        if before.size!=frame.size or not hashes(before):return None
+        offsets=_slot_offsets(before,frame,pair)
+    _,peers=_outlines(frame,reference=t,allow_missing=True)
+    peers=[c for c in peers if c!=marker]
+    for dy in offsets:
+        selected=_project(t,dy,frame.size)
+        if not _covers_slot(marker,selected):continue
+        if before is None:
+            if not all(similar_tile(frame,c,frame,c) for c in pair):continue
+        elif not (_slot_matches(before,frame,a,dy) and _slot_matches(before,frame,t,dy,marker)):continue
+        # Never turn a projected neighbour into a click target. All actual
+        # destinations must be complete outlines observed in this frame.
+        if any(_covers_slot(c,selected) or tile_bytes(frame,c)==plan.target_hash for c in peers):continue
+        if before is not None:
+            _,old_cards=_outlines(before,reference=t,allow_missing=True)
+            if t not in old_cards or any(c!=t and tile_bytes(before,c)==plan.target_hash for c in old_cards):continue
+        cards=[selected]+peers
+        if dy and selected.h<t.h:
+            # A clipped row can anchor a wrap, never an inferred click.
+            if frame.width-t.x-t.w>t.w*.35:continue
+            row=[c for c in old_cards if c.x<t.x and abs(c.y-t.y)<=max(5,t.h*.05)]
+            if not row or not all(_slot_matches(before,frame,c,dy) for c in row):continue
+            for c in row:
+                p=_project(c,dy,frame.size)
+                if not any(near(p,q,5) for q in cards):cards.append(p)
+            try:
+                nxt=choose_next(selected,cards,frame.size)
+                expected=choose_next(t,old_cards,before.size)
+            except NavigationStopped:continue
+            projected=_project(expected,dy,frame.size) if expected else None
+            if not (nxt and nxt in peers and projected and near(nxt,projected,5)
+                    and similar_tile(before,expected,frame,nxt)):continue
+        else:
+            prior=_project(a,dy,frame.size)
+            if not prior or not any(near(prior,c,5) for c in peers):continue
+            try:
+                if choose_next(next(c for c in peers if near(prior,c,5)),cards,frame.size)!=selected:continue
+            except NavigationStopped:continue
+        check.update(slot_verified=True,slot_mode='translated' if dy else 'fixed',
+                     effective=vars(selected),offset_y=dy)
+        return selected,cards
+    return None
 
 def _scroll_offset(before,after):
     """Prove a single vertical translation within the same native gallery.
@@ -356,6 +538,7 @@ class GridNavigator:
         self.progress=lambda **kw:None
         self.stop=lambda:False
         self._planned=None
+        self._slot_binding=None
         self._expected_neighbor=None
         self.arrival_check={}
         self._price_proofs=set()
@@ -445,10 +628,17 @@ class GridNavigator:
 
     def _snapshot(self,erp,*,verify_prices=True,need_next=True):
         grid,frame=self._read(erp)
-        try:s,cards=detect_cards(frame)
+        bound=self._slot_binding if self._slot_binding and self._slot_binding[0]==erp.product_id else None
+        try:s,cards,partial=_selection_for_plan(frame,bound[1] if bound else None)
         except SelectionNotVisible as exc:
             exc.view=(grid,frame)
             raise
+        if bound:
+            _,prior,before=bound
+            if frame.size==prior.size and _covers_slot(s,prior.target):
+                proof=_resolve_slot(prior,before,frame,s,{})
+                require(proof is not None,'当前位置的两张商品图片未能再次核实，未点击。')
+                s,cards=proof
         target=choose_next(s,cards,frame.size) if need_next else None
         if target and target.y>s.y+s.h//2 and target.y+target.h+15>frame.height:
             target=None
@@ -583,7 +773,7 @@ class GridNavigator:
                 frame.save(tmp,format='PNG');tmp.replace(p)
             except OSError:pass
 
-    def _prior_frame(self,checkpoint,plan):
+    def _prior_frame(self,checkpoint,plan,*,include_click=False):
         import re
         from PIL import Image
         from workflow_integrated import read
@@ -591,11 +781,13 @@ class GridNavigator:
         while isinstance(uid,str) and re.fullmatch('[a-f0-9]{32}',uid) and uid not in seen and len(seen)<24:
             seen.add(uid);folder=self.root/'data'/'batch_history'/uid
             if folder.is_symlink():break
-            for p in (folder/'navigation_grid.png',folder/'first_grid.png'):
+            paths=[folder/'navigation_grid.png',folder/'first_grid.png']
+            if include_click:paths.insert(0,folder/'click_grid.png')
+            for p in paths:
                 try:
                     if p.is_symlink() or not p.is_file() or p.stat().st_size>12*1024*1024:continue
                     with Image.open(p) as im:
-                        if list(im.size)!=plan['size'] or im.width*im.height>=16000000:continue
+                        if im.size!=tuple(plan['size']) or im.width*im.height>=16000000:continue
                         f=im.convert('RGB')
                     pairs=[(plan[k],plan[k+'_hash']) for k in ('selected','target') if plan.get(k+'_hash')]
                     if pairs and all(tile_bytes(f,Card(**c))==want for c,want in pairs):return f
@@ -603,6 +795,20 @@ class GridNavigator:
             try:uid=read(folder/'report.json').get('resumed_from')
             except (OSError,ValueError,AttributeError):break
         return None
+
+    def _restore_slot(self,checkpoint,expected):
+        """Restore a verified transition after relaunch without re-clicking."""
+        if self._slot_binding:return
+        for row in reversed(checkpoint.get('products',[])[-2:]):
+            if (row.get('navigation_verified') is not True or row.get('next_product_id')!=expected or
+                    not (row.get('arrival_check') or {}).get('slot_verified')):continue
+            prior=row.get('click_plan') or row.get('plan') or {}
+            if prior.get('product_id')!=row.get('product_id') or not prior.get('target_hash'):return
+            old=self._prior_frame(checkpoint,prior,include_click=True)
+            saved=Plan(prior['product_id'],tuple(prior['window']),(prior['grid'][0],tuple(prior['grid'][1])),
+                       Card(**prior['selected']),Card(**prior['target']),prior['target_hash'],tuple(prior['size']),prior.get('selected_hash'))
+            if old is not None:self._slot_binding=(expected,saved,old)
+            return
 
     def recover_arrival(self,checkpoint,stop):
         from copy_native_v39 import ERP
@@ -630,22 +836,31 @@ class GridNavigator:
             if old is None:return None
             S,C=detect_cards(old)
             if S!=Card(**prior['selected']) or choose_next(S,C,old.size)!=target:return None
+        prior_check=rows[-1].get('arrival_check') or checkpoint.get('arrival_check') or {}
         previous=None
         for _ in range(2):
             if stop():return None
             e=ERP(self.root)
+            if (prior_check.get('gate')=='resume_position' and prior_check.get('candidate_product_id')
+                    and prior_check['candidate_product_id']!=e.product_id):return None
             if e.product_id in {r['product_id'] for r in rows}:return None
             if self.total(e)!=checkpoint['list_total']:return None
             self.list_total=checkpoint['list_total'];self.per_page=self.page_size(e)
             if not self.per_page or len(rows)%self.per_page==0:return None
             self.page_index=len(rows)//self.per_page+1;self.page_start=(self.page_index-1)*self.per_page
             self._check_page(e)
-            grid,frame=self._read(e);sel,cards=detect_cards(frame)
+            grid,frame=self._read(e);sel,cards,partial=_selection_for_plan(frame,saved)
             same_view=((e.h,e.pid)==saved.window and (grid['hwnd'],tuple(grid['rect']))==saved.grid)
-            exact=same_view and same_slot_arrival(saved,frame,sel,cards)
+            exact=same_view and not partial and same_slot_arrival(saved,frame,sel,cards)
             self.arrival_check=dict(candidate_product_id=e.product_id,observed=vars(sel),same_grid=same_view,
                                     target_hash_match=tile_bytes(frame,sel)==saved.target_hash,gate='resume_position')
-            if not exact and (old is None or not verified_grid_target(old,target,frame,sel)):return None
+            proof=None
+            if partial:self.arrival_check['partial_marker']=True
+            if not exact and (partial or sel!=target) and (same_view or old is not None):
+                proof=_resolve_slot(saved,old,frame,sel,self.arrival_check)
+            if proof:
+                sel,cards=proof
+            elif not exact and (partial or old is None or not verified_grid_target(old,target,frame,sel)):return None
             self.arrival_check['gate']='resume_price'
             if not self._priced(frame,sel):return None
             current=(e.product_id,tile_bytes(frame,sel),e.h,e.pid,grid['hwnd'],sel,e.sale_hwnd,tuple(grid['rect']))
@@ -653,6 +868,7 @@ class GridNavigator:
             previous=current
             self.sleep(.25)
         if stop():return None
+        self._slot_binding=(e.product_id,saved,old) if proof else None
         self.arrival_check['gate']='resume_verified'
         return current[:2]
 
@@ -671,6 +887,7 @@ class GridNavigator:
         self.page_index=offset//self.per_page+1;self.page_start=(self.page_index-1)*self.per_page
         self._check_page(e)
         self._style_ready=None
+        self._restore_slot(checkpoint,expected)
         prior=last.get('plan') or {}
         if (not arrived and not last.get('navigation_intent') and not last.get('next_product_id')
                 and prior.get('product_id')==expected and prior.get('selected_hash')
@@ -698,7 +915,17 @@ class GridNavigator:
         require(prior.get('product_id')==last['product_id'],'原导航记录商品编号不一致。')
         if arrived:
             want=last.get('arrival_hash') or prior.get('target_hash')
-            require(want and plan.selected_hash==want,'已切换商品的图片与原记录不一致，不再次点击。')
+            # A stroke over the photo can disappear between arrival and resume.
+            # Accept a redraw only after re-proving both photos from the saved click.
+            same_photo=bool(want and plan.selected_hash==want)
+            if want and not same_photo and self._slot_binding:
+                pid,source,before=self._slot_binding
+                if (pid==expected and source.product_id==last['product_id'] and before is not None
+                        and source.target_hash==(last.get('click_plan') or prior).get('target_hash')):
+                    marker,_,_=_selection_for_plan(frame,source)
+                    proof=_resolve_slot(source,before,frame,marker,{})
+                    same_photo=bool(proof and proof[0]==plan.selected)
+            require(same_photo,'已切换商品的图片与原记录不一致，不再次点击。')
             return None
         # New plans record the current image. In V1.03 use the preceding
         # verified click's target, including a resize-aware historical match.
@@ -1087,6 +1314,7 @@ class GridNavigator:
             e=ERP(self.root)
             require(e.product_id==expected,'恢复后当前商品编号变化。')
         if e.product_id==expected:
+            self._restore_slot(checkpoint,expected)
             try:return self.resume_current(expected,total,target,completed,previous_plan,stop)
             except NavigationStopped as ex:
                 if str(ex)!='筛选列表或下一商品位置已变化，不能自动续跑。':raise
@@ -1352,18 +1580,27 @@ class GridNavigator:
                 else:
                     require(candidate.product_id not in visited,'下一件商品已在本轮处理过，停止避免循环。')
                     check['gate']='outline'
-                    grid,frame=self._read(candidate);s,cards=detect_cards(frame)
+                    grid,frame=self._read(candidate);s,cards,partial=_selection_for_plan(frame,fresh)
                     require(grid['hwnd']==fresh.grid[0] and self.total(candidate)==self.list_total,'点击后商品列表或总数变化。')
                     identity=tile_bytes(frame,s)
                     same=tuple(grid['rect'])==fresh.grid[1] and frame.size==fresh.size
                     check.update(gate='position',observed=vars(s),same_grid=same,target_hash_match=identity==fresh.target_hash)
-                    if not (same and near(s,fresh.target,5)):
+                    proof=None
+                    if partial:check['partial_marker']=True
+                    if same and (partial or s!=fresh.target):
+                        proof=_resolve_slot(fresh,before_frame,frame,s,check)
+                    if proof:
+                        s,cards=proof
+                        identity=tile_bytes(frame,s)
+                    elif partial:
+                        raise SelectionNotVisible('下一商品红框与刚点击的位置不一致。缺边选框未通过双图核对。')
+                    elif not (same and near(s,fresh.target,5)):
                         if not shifted_target(before_frame,fresh.target,frame,s,fresh.target_hash) and not verified_grid_target(before_frame,fresh.target,frame,s):
                             if validate is None and near(s,fresh.selected,5):
                                 raise SelectionNotVisible('等待左侧红框跟随已打开的商品')
                             raise SelectionNotVisible('下一商品红框与刚点击的位置不一致。')
                     check['gate']='thumbnail'
-                    if identity!=fresh.target_hash:
+                    if not proof and identity!=fresh.target_hash:
                         require(similar_tile(before_frame,fresh.target,frame,s),'下一商品缩略图与点击前不一致。')
                     check['gate']='price'
                     if not self._priced(frame,s):raise SelectionNotVisible('等待下一商品价格显示')
@@ -1372,6 +1609,7 @@ class GridNavigator:
                     signature=(candidate.product_id,candidate.sale_hwnd,s,identity,tuple(grid['rect']))
                     if signature==previous:
                         check['gate']='verified'
+                        self._slot_binding=(candidate.product_id,fresh,before_frame) if proof else None
                         self.arrival_hash=identity
                         self._expected_neighbor=None
                         self._price_proofs.intersection_update([self._price_key(frame,s)])
