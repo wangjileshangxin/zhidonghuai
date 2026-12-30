@@ -45,7 +45,8 @@ def _rectangles(mask,shapes=None):
     # examining those real edges without inventing an edge on clipped photos.
     mask=np.pad(mask.astype(bool,copy=False),1,mode='constant',constant_values=False)
     H,W=mask.shape;tops=[];bottoms={}
-    for y in range(1,H-1):
+    # A line shorter than the minimum run cannot start or end a box.
+    for y in np.flatnonzero(mask.sum(axis=1)>=55).tolist():
         runs=np.flatnonzero(np.diff(np.r_[False,mask[y],False]))
         for x,end in zip(runs[::2],runs[1::2]):
             w=int(end-x);x=int(x)
@@ -72,16 +73,21 @@ def _outlines(frame, shape=None, *, allow_missing=False):
     a=np.asarray(frame.convert('RGB'),dtype='int16');r,g,b=a[:,:,0],a[:,:,1],a[:,:,2]
     red=(r>=160)&(g<=145)&(b<=145)&(r-g>=45)&(r-b>=45)
     selected=_rectangles(red)
-    # A photo can contain its own red frame. Discard only fully enclosed
-    # outlines inside a single pure-red UI rim, never adjacent selections.
-    if len(selected)>1:
-        ui=(r>=220)&(g<=55)&(b<=55)
-        outer=[c for c in _rectangles(ui) if any(near(c,x,3) for x in selected)]
-        if len(outer)==1:
-            c=outer[0]
-            if all(near(c,d,3) or (c.x<d.x and c.y<d.y and
-                    c.x+c.w>d.x+d.w and c.y+c.h>d.y+d.h) for d in selected):
-                selected=[c]
+    # A warm-coloured banner can join the two vertical selection lines.
+    # Scan pure UI red in BOTH axes independently of the broad photo mask.
+    # The column scan still needs four real edges; it tolerates a short
+    # interruption of the top or bottom stroke. Never join separate cards.
+    pure=(r>=220)&(g<=55)&(b<=55)
+    rims=[Card(c.y,c.x,c.h,c.w) for c in _rectangles(pure.T)]
+    for c in _rectangles(pure):
+        if not any(near(c,d,3) for d in rims):rims.append(c)
+    def inside(d,c):
+        return (c.x<=d.x and c.y<=d.y and d.x+d.w<=c.x+c.w and d.y+d.h<=c.y+c.h)
+    outer=[c for c in rims if all(inside(d,c) or near(c,d,3) for d in rims)]
+    if len(outer)==1 and all(inside(d,outer[0]) or near(d,outer[0],3) for d in selected):
+        selected=outer
+    elif len(rims)>1:
+        raise NavigationStopped('商品列表出现多个完整红框，无法唯一定位，未点击。')
     require(len(selected)<=1,'商品列表出现多个完整红框，无法唯一定位，未点击。')
     if not selected and not allow_missing:
         raise SelectionNotVisible('当前商品的完整红框不在列表可见区域。')
@@ -166,6 +172,19 @@ def shifted_target(before,target,after,selected,digest):
         _,cards=_outlines(frame,card,allow_missing=True)
         if [c for c in cards if tile_bytes(frame,c)==digest]!=[card]:return False
     return True
+
+def same_slot_arrival(plan,frame,selected,cards):
+    """Proof from both recorded interiors at their exact slots, without another click."""
+    prior,goal=plan.selected,plan.target
+    if (not goal or not plan.selected_hash or not plan.target_hash or prior.y<0 or
+            selected!=goal or frame.size!=tuple(plan.size) or prior not in cards or
+            plan.selected_hash==plan.target_hash):return False
+    if tile_bytes(frame,goal)!=plan.target_hash or tile_bytes(frame,prior)!=plan.selected_hash:return False
+    if not similar_tile(frame,goal,frame,goal):return False
+    try:
+        if choose_next(prior,cards,frame.size)!=goal:return False
+    except NavigationStopped:return False
+    return not any(c!=goal and tile_bytes(frame,c)==plan.target_hash for c in cards)
 
 def _scroll_offset(before,after):
     """Prove a single vertical translation within the same native gallery.
@@ -338,6 +357,7 @@ class GridNavigator:
         self.stop=lambda:False
         self._planned=None
         self._expected_neighbor=None
+        self.arrival_check={}
         self._price_proofs=set()
         self._style_ready=None
     def _control(self,erp,aid,typ=None):
@@ -590,16 +610,22 @@ class GridNavigator:
         if not prior.get('target_hash') or not prior.get('target'):return None
         old=self._prior_frame(checkpoint,prior)
         target=Card(**prior['target'])
+        if prior.get('product_id')!=rows[-1]['product_id']:return None
+        saved=Plan(prior['product_id'],tuple(prior['window']),(prior['grid'][0],tuple(prior['grid'][1])),
+                   Card(**prior['selected']),target,prior['target_hash'],tuple(prior['size']),prior.get('selected_hash'))
         if old is None and rows[-1].get('click_plan'):
             import re
             from PIL import Image
             uid=checkpoint.get('run_id','')
             if not re.fullmatch('[a-f0-9]{32}',uid):return None
             file=self.root/'data'/'batch_history'/uid/'click_grid.png'
-            if not file.is_file():return None
-            with Image.open(file) as im:old=im.convert('RGB')
-            if list(old.size)!=prior['size'] or tile_bytes(old,target)!=prior['target_hash']:return None
-            if target not in _outlines(old,target,allow_missing=True)[1]:return None
+            if file.is_file():
+                if file.is_symlink() or file.stat().st_size>12*1024*1024:return None
+                with Image.open(file) as im:
+                    if im.size!=saved.size or im.width*im.height>=16000000:return None
+                    old=im.convert('RGB')
+                if tile_bytes(old,target)!=prior['target_hash']:return None
+                if target not in _outlines(old,target,allow_missing=True)[1]:return None
         else:
             if old is None:return None
             S,C=detect_cards(old)
@@ -614,12 +640,20 @@ class GridNavigator:
             if not self.per_page or len(rows)%self.per_page==0:return None
             self.page_index=len(rows)//self.per_page+1;self.page_start=(self.page_index-1)*self.per_page
             self._check_page(e)
-            grid,frame=self._read(e);sel,_=detect_cards(frame)
-            if not self._priced(frame,sel) or not verified_grid_target(old,target,frame,sel):return None
-            current=(e.product_id,tile_bytes(frame,sel),e.h,e.pid,grid['hwnd'],sel)
+            grid,frame=self._read(e);sel,cards=detect_cards(frame)
+            same_view=((e.h,e.pid)==saved.window and (grid['hwnd'],tuple(grid['rect']))==saved.grid)
+            exact=same_view and same_slot_arrival(saved,frame,sel,cards)
+            self.arrival_check=dict(candidate_product_id=e.product_id,observed=vars(sel),same_grid=same_view,
+                                    target_hash_match=tile_bytes(frame,sel)==saved.target_hash,gate='resume_position')
+            if not exact and (old is None or not verified_grid_target(old,target,frame,sel)):return None
+            self.arrival_check['gate']='resume_price'
+            if not self._priced(frame,sel):return None
+            current=(e.product_id,tile_bytes(frame,sel),e.h,e.pid,grid['hwnd'],sel,e.sale_hwnd,tuple(grid['rect']))
             if previous and current!=previous:return None
             previous=current
             self.sleep(.25)
+        if stop():return None
+        self.arrival_check['gate']='resume_verified'
         return current[:2]
 
     def resume_boundary(self,checkpoint,stop):
@@ -1281,6 +1315,7 @@ class GridNavigator:
     def _click_next(self,erp,fresh,before_frame,visited,before_click,stop,*,validate=None):
         from copy_native_v39 import ERP,NoCurrentProductDetail
         expected=fresh.product_id
+        self.arrival_check={}
         self._verify_neighbor(fresh,before_frame)
         x,y=fresh.target.center;l,t,_,_=fresh.grid[1];point=(l+x,t+y);g=erp.g
         node={'hwnd':fresh.grid[0],'rect':list(fresh.grid[1])}
@@ -1299,6 +1334,7 @@ class GridNavigator:
         finally:self.click_plan=None
         deadline=self.clock()+45;previous=None;last_reason='等待详情编号变化'
         while self.clock()<deadline:
+            if stop():raise NavigationStopped('已请求停止，点击后尚未核实，未再次点击。')
             if g.GetForegroundWindow()!=erp.h:
                 # The click is already committed. Never send a second one.
                 previous=None
@@ -1310,23 +1346,32 @@ class GridNavigator:
             try:
                 candidate=ERP(self.root)
                 require((candidate.h,candidate.pid)==fresh.window,'智赢窗口已变化。')
-                if candidate.product_id==expected:previous=None
+                check=self.arrival_check=dict(candidate_product_id=candidate.product_id,gate='detail')
+                if candidate.product_id==expected:
+                    previous=None;last_reason='等待详情编号变化'
                 else:
                     require(candidate.product_id not in visited,'下一件商品已在本轮处理过，停止避免循环。')
-                    grid,frame=self._read(candidate);s,_=detect_cards(frame)
+                    check['gate']='outline'
+                    grid,frame=self._read(candidate);s,cards=detect_cards(frame)
                     require(grid['hwnd']==fresh.grid[0] and self.total(candidate)==self.list_total,'点击后商品列表或总数变化。')
-                    if tuple(grid['rect'])==fresh.grid[1]:
-                        if validate is None and near(s,fresh.selected,5):
-                            raise SelectionNotVisible('等待左侧红框跟随已打开的商品')
-                        if not near(s,fresh.target,5):
-                            if not shifted_target(before_frame,fresh.target,frame,s,fresh.target_hash) and not verified_grid_target(before_frame,fresh.target,frame,s):
-                                raise SelectionNotVisible('下一商品红框与刚点击的位置不一致。')
                     identity=tile_bytes(frame,s)
+                    same=tuple(grid['rect'])==fresh.grid[1] and frame.size==fresh.size
+                    check.update(gate='position',observed=vars(s),same_grid=same,target_hash_match=identity==fresh.target_hash)
+                    if not (same and near(s,fresh.target,5)):
+                        if not shifted_target(before_frame,fresh.target,frame,s,fresh.target_hash) and not verified_grid_target(before_frame,fresh.target,frame,s):
+                            if validate is None and near(s,fresh.selected,5):
+                                raise SelectionNotVisible('等待左侧红框跟随已打开的商品')
+                            raise SelectionNotVisible('下一商品红框与刚点击的位置不一致。')
+                    check['gate']='thumbnail'
                     if identity!=fresh.target_hash:
                         require(similar_tile(before_frame,fresh.target,frame,s),'下一商品缩略图与点击前不一致。')
+                    check['gate']='price'
                     if not self._priced(frame,s):raise SelectionNotVisible('等待下一商品价格显示')
+                    check['gate']='stability'
+                    last_reason='等待下一商品编号、红框和缩略图连续两次一致。'
                     signature=(candidate.product_id,candidate.sale_hwnd,s,identity,tuple(grid['rect']))
                     if signature==previous:
+                        check['gate']='verified'
                         self.arrival_hash=identity
                         self._expected_neighbor=None
                         self._price_proofs.intersection_update([self._price_key(frame,s)])

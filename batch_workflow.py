@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.23'
+VERSION='V1.12.24'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -1273,7 +1273,8 @@ def can_restart_grid(previous,done,limit,root=None):
     tail=rows[-1]
     return (tail.get('navigation_intent') is True and not tail.get('navigation_verified')
             and not tail.get('next_product_id') and previous.get('current_product_id')==tail['product_id']
-            and (('商品列表出现多个完整红框' in str(previous.get('error')) and (tail.get('status')=='completed' or isolated_skip(root,tail)))
+            and (previous.get('arrival_pending') is True
+                 or ('商品列表出现多个完整红框' in str(previous.get('error')) and (tail.get('status')=='completed' or isolated_skip(root,tail)))
                  or '点击后智赢失去前台，结果待核实' in str(previous.get('error'))
                  or '下一商品红框与刚点击的位置不一致' in str(previous.get('error'))
                  or previous.get('error')=='上次下一商品点击结果未核实，请先核对，不能重复点击。'))
@@ -1368,7 +1369,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
     def navigate(row,plan):
         checkpoint()
         pid=row['product_id']
-        update(phase='next',navigation_mode='grid',detail='识别列表布局，核对下一张商品图。')
+        update(phase='next',navigation_mode='grid',next_product_id=None,arrival_check=None,detail='识别列表布局，核对下一张商品图。')
         def intent():
             actual=getattr(getattr(ops,'navigator',None),'click_plan',None)
             if actual and actual.product_id==pid and actual.target:
@@ -1394,10 +1395,15 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         except RuntimeError as exc:
             if not (isinstance(ops,NativeOps) and row.get('navigation_intent') and not stop()
                     and any(k in str(exc) for k in ('下一商品红框与刚点击的位置不一致','点击后智赢失去前台，结果待核实'))):raise
-            landed=ops.navigator.recover_arrival(out,stop)
+            try:landed=ops.navigator.recover_arrival(out,stop)
+            except (RuntimeError,ValueError,KeyError,TypeError,OSError):landed=None
             if not landed:raise
             new,ops.navigator.arrival_hash=landed
             row['recovered_by']='unique_grid_target'
+        finally:
+            check=getattr(getattr(ops,'navigator',None),'arrival_check',None)
+            if row.get('navigation_intent') and isinstance(check,dict) and check:
+                row['arrival_check']=out['arrival_check']=dict(check)
         require(product_id(new) and new not in seen and new!=pid,'未核实唯一下一商品编号，禁止重复点击。')
         row.update(next_product_id=new,navigation_verified=True)
         arrival=getattr(getattr(ops,'navigator',None),'arrival_hash',None)
@@ -1428,11 +1434,18 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                         break
             try:arrival=ops.navigator.recover_arrival(evidence,stop)
             except (RuntimeError,ValueError,OSError,KeyError,TypeError):arrival=None
+            if isinstance(getattr(ops.navigator,'arrival_check',None),dict):
+                out['arrival_check']=dict(ops.navigator.arrival_check)
             if arrival and product_id(arrival[0]) and not stop():
                 previous=dict(previous,products=[dict(x) for x in previous['products']])
                 previous['products'][-1].update(navigation_verified=True,next_product_id=arrival[0],arrival_hash=arrival[1],recovered_by='unique_grid_target')
                 out['products']=previous['products']
                 update(detail='红框与原目标及相邻商品连续两次匹配，继续当前商品 '+arrival[0])
+            elif previous['products'][-1].get('click_plan'):
+                # A committed click is not a reason to click back through the
+                # entire list. Keep the original rows and proof for a read-only retry.
+                out.update(arrival_pending=True,resumed_from=evidence['run_id'])
+                raise BatchStopped('未能核实上次点击的目标。请保留当前详情和列表布局，点“开始 / 继续全流程”只复核位置。未重复点击，未从头重扫。')
         if can_restart_grid(previous,historical_done,limit,root) and not previous.get('grid_retry_used'):
             # A previous click has no proven destination. Never repeat the
             # stored click or infer the next ID. Rebuild from a fresh first card.
@@ -1636,6 +1649,10 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
             if stop():update(status='operator_stopped',phase='complete',detail='已切换到新商品，但尚未处理。');break
     except Exception as e:
         if out['products'] and out['products'][-1]['status']=='running':out['products'][-1]['status']='stopped'
+        if out['products'] and out.get('phase')=='next':
+            tail=out['products'][-1]
+            if tail.get('click_plan') and tail.get('navigation_intent') and not tail.get('navigation_verified'):
+                out['arrival_pending']=True
         update(status='stopped',error=str(e)[:1000])
     finally:update(finished_at=now())
     return out
