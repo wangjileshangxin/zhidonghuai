@@ -305,6 +305,118 @@ def _covers_slot(marker,slot):
     return (w>=.65*max(marker.w,slot.w) and h>=.60*max(marker.h,slot.h)
             and l<=marker.center[0]<u and t<=marker.center[1]<v)
 
+def _edge_support(frame,c):
+    """Measure red strokes on the original slot, independently of rectangle extraction."""
+    import numpy as np
+    p=np.asarray(frame.crop(c.box).convert('RGB'))
+    red=(p[:,:,0]>=215)&(p[:,:,1]<=64)&(p[:,:,2]<=64)
+    lines=(red[:3].mean(1),red[-3:].mean(1),red[:,:3].mean(0),red[:,-3:].mean(0))
+    return [int(round(float(line.max())*100)) for line in lines]
+
+def _photo_score(source,photo):
+    """Check that textured content matches under a small fit or fill resize."""
+    import numpy as np
+    def sample(im,w,h):
+        x=(im.width-w)/2;y=(im.height-h)/2
+        return np.asarray(im.convert('RGB').resize((40,40),box=(x,y,x+w,y+h)),dtype='float32')
+    def crops(im):
+        w,h=im.size
+        for scale in (.82,.86,.90,.94,.98):
+            yield sample(im,w*scale,h*scale)
+            yield sample(im,min(w,h)*scale,min(w,h)*scale)
+    best=1.
+    targets=list(crops(photo))
+    for a in crops(source):
+        if a.std((0,1)).max()<14:continue
+        for b in targets:
+            if b.std((0,1)).max()<14:continue
+            d=np.abs(a-b)
+            if d.mean()>15 or (d>45).mean()>.12:continue
+            x=a-a.mean((0,1));y=b-b.mean((0,1))
+            best=min(best,1-float((x*y).sum()/np.sqrt((x*x).sum()*(y*y).sum())))
+    return best
+
+def _registered_next(before,t,frame,selected,cards,dy):
+    """At a row end use the observed next-row destination, never projected clicks."""
+    if frame.width-t.x-t.w>t.w*.35:return choose_next(selected,cards,frame.size)
+    _,old=_outlines(before,reference=t,allow_missing=True)
+    below=[c for c in old if c.y>=t.y+t.h-4]
+    if not below:return choose_next(selected,cards,frame.size)
+    first=min(c.y for c in below)
+    leading=[c for c in below if abs(c.y-first)<=4 and c.x<=t.w*.35]
+    require(len(leading)==1 and t.h-4<=first-t.y<=2.35*t.h,
+            '点击前的下一排首件位置不明确，未点击。')
+    expected=leading[0]
+    projected=_project(expected,dy,frame.size)
+    rows=[c for c in cards if c.y>=selected.y+selected.h-4]
+    if not rows or not projected:return None
+    first_y=min(c.y for c in rows)
+    matches=[c for c in rows if abs(c.y-first_y)<=4 and c.x<=t.w*.35]
+    require(len(matches)==1 and near(matches[0],projected,5) and
+            similar_tile(before,expected,frame,matches[0]),'当前商品已核实，下一排首件位置或图片变化，未点击。')
+    return matches[0]
+
+def _registered_pair(plan,before,frame,marker,check,detail):
+    """Prove arrival without requiring any gray outline in the current frame."""
+    a,t=plan.selected,plan.target
+    if before is None or abs(a.y-t.y)>4 or not _covers_slot(marker,t):return None
+    if (tile_bytes(before,a)!=plan.selected_hash or tile_bytes(before,t)!=plan.target_hash or
+            before.size!=frame.size):return None
+    _,old=_outlines(before,reference=t,allow_missing=True)
+    if t not in old or a not in old:return None
+    if any(c!=t and tile_bytes(before,c)==plan.target_hash for c in old):return None
+    for dy in _slot_offsets(before,frame,(a,t)):
+        slot=_project(t,dy,frame.size)
+        if not _covers_slot(marker,slot):continue
+        top,bottom,left,right=_edge_support(frame,slot)
+        check.update(edge_top=top,edge_bottom=bottom,edge_left=left,edge_right=right,
+                     offset_y=dy,reason='marker')
+        if min(left,right)<65 or max(top,bottom)<80:continue
+        previous=_project(a,dy,frame.size)
+        if not previous or min(_edge_support(frame,previous)[2:])>=65:continue
+        # Only a stable, identifiable predecessor establishes the same list.
+        check['reason']='prior_photo'
+        prior_ok=_slot_matches(before,frame,a,dy)
+        if not prior_ok and not dy:
+            prior_ok=_photo_score(before.crop(a.box),frame.crop(a.box))<.035
+        check['prior_match']=prior_ok
+        if not prior_ok:
+            peers=[c for c in old if c.x<a.x and abs(c.y-a.y)<=4]
+            if sum(_slot_matches(before,frame,c,dy) for c in peers)<2:continue
+        check['reason']='target_photo'
+        target_ok=_slot_matches(before,frame,t,dy,marker)
+        check['target_match']=target_ok
+        mode='pair'
+        if not (target_ok and prior_ok):
+            # A redrawn banner or a new fit mode may change the outer image.
+            # Require both a textured common core and independent native detail.
+            core=Card(t.x+t.w//8,t.y+t.h//5,t.w*3//4,t.h*3//5)
+            if detail is None:continue
+            if not target_ok and not _slot_matches(before,frame,core,dy):
+                if dy or min(top,bottom,left,right)<85 or not prior_ok:continue
+                if _photo_score(before.crop(t.box),frame.crop(t.box))>.07:continue
+            check['reason']='detail_photo'
+            photo=detail()
+            if photo is None:continue
+            score=_photo_score(before.crop(t.box),photo)
+            if score>.065:continue
+            if any(c!=t and _photo_score(before.crop(c.box),photo)<score+.05 for c in old):continue
+            mode='detail'
+        check['reason']='duplicate'
+        if any(c!=t and _project(c,dy,frame.size) and
+               tile_bytes(frame,_project(c,dy,frame.size))==plan.target_hash for c in old):continue
+        # A changed visible successor signals a reordered list. A missing
+        # outline alone is inconclusive and is handled when planning a move.
+        if dy and frame.width-t.x-t.w<=t.w*.35:
+            try:nxt=choose_next(t,old,before.size)
+            except NavigationStopped:nxt=None
+            if nxt and _project(nxt,dy,frame.size) and not _slot_matches(before,frame,nxt,dy):
+                check['reason']='list_changed'
+                continue
+        check.update(slot_verified=True,slot_mode=mode,reason='matched',effective=vars(slot))
+        return slot,[slot]
+    return None
+
 def _resolve_slot(plan,before,frame,marker,check):
     """Use pre-click geometry for image identity and independent gray cards for navigation."""
     a,t=plan.selected,plan.target
@@ -318,7 +430,7 @@ def _resolve_slot(plan,before,frame,marker,check):
     if not (abs(a.y-t.y)<=max(5,a.h*.05) and 0<=t.x-a.x-a.w<=a.w*.42 or
             frame.width-a.x-a.w<=a.w*.35 and t.x<=a.w*.35 and a.h*.95<=t.y-a.y<=a.h*2.35):
         return None
-    check.update(slot_verified=False,reference_available=before is not None)
+    check.update(slot_verified=False,reference_available=before is not None,reason='reference')
     def hashes(im):
         return tile_bytes(im,a)==plan.selected_hash and tile_bytes(im,t)==plan.target_hash
     if before is None:
@@ -363,7 +475,7 @@ def _resolve_slot(plan,before,frame,marker,check):
             try:
                 if choose_next(next(c for c in peers if near(prior,c,5)),cards,frame.size)!=selected:continue
             except NavigationStopped:continue
-        check.update(slot_verified=True,slot_mode='translated' if dy else 'fixed',
+        check.update(slot_verified=True,reason='matched',slot_mode='translated' if dy else 'fixed',
                      effective=vars(selected),offset_y=dy)
         return selected,cards
     return None
@@ -626,6 +738,46 @@ class GridNavigator:
         if valid:self._price_proofs.add(self._price_key(frame,c))
         return valid
 
+    def _detail_photo(self,erp):
+        """Read the first image belonging to this verified native Sale only."""
+        try:
+            sale,children,scroll=erp.nodes()
+            if sale['aid']!=erp.product_id or sale['hwnd']!=erp.sale_hwnd:return None
+            panels=[n for n in children if n['aid']=='epic' and n['type']=='ZYing.UI.EPic' and n['enabled']]
+            if len(panels)!=1:return None
+            panel=panels[0]
+            photos=sorted((n for n in children if n['type']=='ZYing.UI.EImage' and n['enabled']
+                           and erp.g.GetParent(n['hwnd'])==panel['hwnd']),key=lambda n:(n['rect'][1],n['rect'][0]))
+            if len(photos)<2:return None
+            pic=photos[0];x,y,r,b=pic['rect']
+            if not (55<=r-x<=650 and 55<=b-y<=650):return None
+            for node in (panel,scroll):
+                l,t,u,v=node['rect']
+                if not (l<=x<r<=u and t<=y<b<=v):return None
+            image=self._grab(erp,pic,'arrival_first_photo')
+            erp.nodes()
+            return image
+        except (RuntimeError,ValueError,KeyError,TypeError,AttributeError,OSError):return None
+
+    def _prove(self,erp,plan,before,frame,marker,check):
+        a,t=plan.selected,plan.target
+        # A rectangle detector can clip the top banner even though the outer
+        # four strokes are present. Verify the actual painted perimeter first.
+        direct=(before is not None and a and t and a.y>=0 and t.y>=0 and
+                frame.size==plan.size==before.size and _covers_slot(marker,t) and
+                a.x>=0 and 0<=t.x-a.x-a.w<=a.w*.42 and abs(a.y-t.y)<=4 and
+                t.x+t.w<=frame.width and max(a.y+a.h,t.y+t.h)<=frame.height and
+                plan.target_hash!=plan.selected_hash and min(_edge_support(frame,t))>=85)
+        if direct:
+            check.update(reference_available=True,slot_verified=False,reason='reference')
+            proof=_registered_pair(plan,before,frame,marker,check,lambda:self._detail_photo(erp))
+            if proof:return proof
+        alternative={}
+        proof=_resolve_slot(plan,before,frame,marker,alternative)
+        if not direct or proof:check.update(alternative)
+        if proof or direct or not check.get('reference_available'):return proof
+        return _registered_pair(plan,before,frame,marker,check,lambda:self._detail_photo(erp))
+
     def _snapshot(self,erp,*,verify_prices=True,need_next=True):
         grid,frame=self._read(erp)
         bound=self._slot_binding if self._slot_binding and self._slot_binding[0]==erp.product_id else None
@@ -633,13 +785,18 @@ class GridNavigator:
         except SelectionNotVisible as exc:
             exc.view=(grid,frame)
             raise
+        check={}
         if bound:
             _,prior,before=bound
             if frame.size==prior.size and _covers_slot(s,prior.target):
-                proof=_resolve_slot(prior,before,frame,s,{})
+                proof=self._prove(erp,prior,before,frame,s,check)
                 require(proof is not None,'当前位置的两张商品图片未能再次核实，未点击。')
                 s,cards=proof
-        target=choose_next(s,cards,frame.size) if need_next else None
+        if need_next and check.get('slot_mode') in ('pair','detail'):
+            _,peers=_outlines(frame,reference=prior.target,allow_missing=True)
+            cards=[s]+[c for c in peers if not _covers_slot(c,s)]
+            target=_registered_next(before,prior.target,frame,s,cards,check['offset_y'])
+        else:target=choose_next(s,cards,frame.size) if need_next else None
         if target and target.y>s.y+s.h//2 and target.y+target.h+15>frame.height:
             target=None
         if verify_prices:
@@ -857,7 +1014,7 @@ class GridNavigator:
             proof=None
             if partial:self.arrival_check['partial_marker']=True
             if not exact and (partial or sel!=target) and (same_view or old is not None):
-                proof=_resolve_slot(saved,old,frame,sel,self.arrival_check)
+                proof=self._prove(e,saved,old,frame,sel,self.arrival_check)
             if proof:
                 sel,cards=proof
             elif not exact and (partial or old is None or not verified_grid_target(old,target,frame,sel)):return None
@@ -923,7 +1080,7 @@ class GridNavigator:
                 if (pid==expected and source.product_id==last['product_id'] and before is not None
                         and source.target_hash==(last.get('click_plan') or prior).get('target_hash')):
                     marker,_,_=_selection_for_plan(frame,source)
-                    proof=_resolve_slot(source,before,frame,marker,{})
+                    proof=self._prove(e,source,before,frame,marker,{})
                     same_photo=bool(proof and proof[0]==plan.selected)
             require(same_photo,'已切换商品的图片与原记录不一致，不再次点击。')
             return None
@@ -1588,7 +1745,7 @@ class GridNavigator:
                     proof=None
                     if partial:check['partial_marker']=True
                     if same and (partial or s!=fresh.target):
-                        proof=_resolve_slot(fresh,before_frame,frame,s,check)
+                        proof=self._prove(candidate,fresh,before_frame,frame,s,check)
                     if proof:
                         s,cards=proof
                         identity=tile_bytes(frame,s)

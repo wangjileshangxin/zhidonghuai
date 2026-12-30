@@ -24,13 +24,14 @@ def compact(r):
         if k in CODES and isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,75}',v):out[k]=v
     check=r.get('arrival_check')
     if isinstance(check,dict):
-        safe={k:check[k] for k in ('same_grid','target_hash_match','slot_verified','reference_available','partial_marker') if type(check.get(k)) is bool}
-        for name,pattern in [('candidate_product_id',r'[0-9]{9}'),('gate',r'[a-z_]{1,32}'),('slot_mode',r'[a-z_]{1,24}')]:
+        safe={k:check[k] for k in ('same_grid','target_hash_match','slot_verified','reference_available','partial_marker','prior_match','target_match') if type(check.get(k)) is bool}
+        for name,pattern in [('candidate_product_id',r'[0-9]{9}'),('gate',r'[a-z_]{1,32}'),('slot_mode',r'[a-z_]{1,24}'),('reason',r'[a-z_]{1,32}')]:
             if isinstance(check.get(name),str) and re.fullmatch(pattern,check[name]):safe[name]=check[name]
         for key in ('observed','effective'):
             rect=check.get(key)
             if isinstance(rect,dict):safe[key]={k:rect[k] for k in ('x','y','w','h') if type(rect.get(k)) is int}
-        if type(check.get('offset_y')) is int:safe['offset_y']=check['offset_y']
+        for key in ('offset_y','edge_top','edge_bottom','edge_left','edge_right'):
+            if type(check.get(key)) is int:safe[key]=check[key]
         out['arrival_check']=safe
     for k in ('products','attachment_observations'):
         if isinstance(r.get(k),list):out[k]=[compact(x) for x in r[k][-20:] if isinstance(x,dict)]
@@ -87,7 +88,7 @@ def export(root,target,source=False):
             if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
                 missing.append(name);continue
             payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.25',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
+    summary=dict(version='V1.12.26',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
                  omitted=missing,source_files=list(payload))
     payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:
