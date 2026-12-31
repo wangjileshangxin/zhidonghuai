@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.49'
+VERSION='V1.12.50'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -794,6 +794,20 @@ def _copy_review(ops,pid,uid):
                 matched_fields=sum(b[k]==plain(expected[k]) for k in keys),
                 copy_server_save_verified=False,reason='submit_dispatched_unverified',checked_at=now())
 
+def paste_problem(root,pid,uid):
+    if not isinstance(uid,str) or not re.fullmatch('[0-9a-f]{32}',uid):return None
+    try:
+        r=read(Path(root)/'data'/'copy_history'/uid/'report.json')
+        d=r['doubao_draft_diagnostics']
+        if (r['stage']=='amazon_copy' and r['status']=='stopped_before_send' and r['phase'] in ('paste_ai','recover_existing_draft')
+            and r['run_id']==uid and r['product_id']==pid and r['platform']=='豆包'
+            and all(r[k] is False for k in ('send_intent','submit_intent','write_started','marketplace_publish'))
+            and not any(r.get(k) for k in ('send_dispatched','submit_clicked'))
+            and (not r.get('previous_run_id') or r.get('task_route')=='retry_unsent') and not d.get('send_action_started') and d['mismatch_cleared'] is True and d['repair_attempts']==2
+            and d['repair_empty']['verified'] is True and d['repair_empty']['actual_normalized_chars']==0):
+            return '文案粘贴不一致，已清空核实，未发送，保留图片待补文案'
+    except (OSError,KeyError,ValueError,TypeError,AttributeError):pass
+
 def source_problem(root,pid,uid):
     """Only a same-product pre-send source failure may leave the copy stage."""
     if not isinstance(uid,str) or not re.fullmatch('[0-9a-f]{32}',uid):return None
@@ -1407,7 +1421,7 @@ def isolated_skip(root,row):
                     and marker.get('status')=='released' and bool(marker.get('backup')))
         except (OSError,ValueError,AttributeError):return False
     if row.get('skip_phase')=='copy' and row.get('image') in ('completed','reused'):
-        check={'invalid_reply':_copy_format_skip,'source_missing':source_problem}.get(row.get('copy'))
+        check={'paste_pending':paste_problem,'invalid_reply':_copy_format_skip,'source_missing':source_problem}.get(row.get('copy'))
         return bool(check and row.get('skip_reason') and check(root,pid,row.get('copy_run_id'))==row['skip_reason'])
     if row.get('skip_phase') not in ('image_history','image_download','image_recheck','image_generate','image_confirm') or row.get('copy')!='pending' or row.get('image')!='pending':return False
     data=Path(root)/'data'
@@ -1813,6 +1827,9 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 if not reason and out['phase']=='copy':
                     reason=source_problem(root,pid,out.get('copy_run_id'))
                     if reason:row.update(copy='source_missing',copy_run_id=out['copy_run_id'])
+                    elif row.get('image') in ('completed','reused'):
+                        reason=paste_problem(root,pid,out.get('copy_run_id'))
+                        if reason:row.update(copy='paste_pending',copy_run_id=out['copy_run_id'])
                 if not reason and out['phase']=='copy' and row.get('image') in ('completed','reused') and hasattr(ops,'erp'):
                     reason=_copy_format_skip(root,pid,out.get('copy_run_id'))
                     if reason:row.update(copy='invalid_reply',copy_run_id=out.get('copy_run_id'))

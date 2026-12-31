@@ -21,6 +21,17 @@ def normalized(text):
     # Do not casefold, omit punctuation or accept a partial match.
     return re.sub(r'\s+',' ',text.replace('\u200b','').replace('\ufeff','')).strip()
 
+# Only formatting at a source line boundary can be omitted by a list renderer.
+# No substring, fuzzy matching or global punctuation removal.
+def list_forms(text):
+    marker=r'(?m)^[ \t]*[-*•][ \t]+(?=[A-Za-z\u4e00-\u9fff【])'
+    if not re.search(marker,text):return set()
+    return {normalized(re.sub(marker,prefix,text)) for prefix in ('','• ','- ','* ')}
+
+class CopyProbe(dict):
+    # Attribute is transient, never serialized into the diagnostic report.
+    observed=None
+
 def fingerprint(s):
     return hashlib.sha256(s.encode('utf-8')).hexdigest()
 
@@ -55,6 +66,7 @@ class DraftSession:
         self.url=canonical_doubao(url)
         if not self.url:raise ValueError('豆包文案对话网址未核实')
         if not isinstance(expected,str) or len(expected)>40000:raise ValueError('文案超出输入框核验长度限制（40000字符）')
+        self.forms=list_forms(expected) if "文案开始：" in expected and "文案结束：" in expected else set()
         self.expected=normalized(expected);self.diag=diag;self.require_reply=require_reply
         self.job=secrets.token_hex(16);self.finished=False;self.connected=False
         try:self.client=json.loads(extension_pin(root).read_text(encoding='utf-8'))['client_id']
@@ -86,6 +98,10 @@ class DraftSession:
         if not isinstance(value,str) or len(value)>40000:
             self.diag['state']='invalid_result';return 200,{'accepted':False}
         actual=normalized(value);self.diag.update(actual_chars=len(value),actual_normalized_chars=len(actual),actual_sha256=fingerprint(actual))
+        if isinstance(self.diag,CopyProbe):self.diag.observed=value
+        if not getattr(self,'image_only',False) and actual!=self.expected and actual in self.forms:
+            self.diag.update(list_format_verified=True)
+            actual=self.expected
         if actual!=self.expected and getattr(self,'image_only',False):
             if image_equivalent(self.expected,actual):
                 self.diag.update(image_format_equivalent=True)

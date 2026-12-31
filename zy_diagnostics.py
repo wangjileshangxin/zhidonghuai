@@ -56,7 +56,8 @@ import time
 SOURCES+=('generation_watch.py','image_dom.py','visual_download.py','erp_return.py','erp_submit.py',
           'product_steps.py','amazon_dom_extension/images.js','amazon_dom_extension/page-inject.js')
 FLAGS.update('add_slot_click_intent add_slot_clicked filename_verified upload_dispatched operator_confirmed source_read_verified copy_tab_ready verified paste_intent paste_verified send_action_started connected background complete lazy visible active discarded fixed_match token_match previous_result_only resume_generation image_upload_possible attachment_count_verified click_intent actual_result_count_verified program_clicked_send'.split())
-NUMBERS.update('actual_normalized_chars expected_normalized_chars samples expected_count elapsed_ms connect_ms rejected_clients received_bytes tab_count requested_index width height natural_width natural_height http_status resource_bytes marker_count group_count duration_ms received_count observed_added_count bytes'.split())
+FLAGS.update({'list_format_verified','mismatch_cleared'})
+NUMBERS.update('first_difference repair_attempts actual_normalized_chars expected_normalized_chars samples expected_count elapsed_ms connect_ms rejected_clients received_bytes tab_count requested_index width height natural_width natural_height http_status resource_bytes marker_count group_count duration_ms received_count observed_added_count bytes'.split())
 CODES.update('copy_idle_evidence draft_step reply_read_method source_method batch_ref extension_version source_kind resource_type fetch_error image_reader method completion_basis completion_evidence copy_run_id clipboard_source source_type visibility error_type'.split())
 TIMES='at created_at started_at updated_at finished_at send_intent_at send_dispatched_at'.split()
 JID=r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-[0-9a-f]{12}'
@@ -74,7 +75,7 @@ def detail(r):
             cap=1000 if k=='products' else 500
             out[k]=[detail(x) for x in rows[-cap:] if isinstance(x,dict)]
             if len(rows)>cap:out[k+'_omitted']=len(rows)-cap
-    for k in ('doubao_draft_diagnostics','doubao_reply_diagnostics','existing_draft','before_paste','after_paste','before_send','empty_recovery','empty_editor','input_proof','metadata','previous_observation','browser_source_diagnostics','turn_proof','diagnostic'):
+    for k in ('doubao_draft_diagnostics','doubao_reply_diagnostics','existing_draft','repair_empty','after_replace','before_paste','after_paste','before_send','empty_recovery','empty_editor','input_proof','metadata','previous_observation','browser_source_diagnostics','turn_proof','diagnostic'):
         if isinstance(r.get(k),dict):out[k]=detail(r[k])
     if isinstance(r.get('steps'),dict):
         out['steps']={k:detail(v) for k,v in r['steps'].items() if k in ('archive','prepare','browser','copy','download')}
@@ -247,11 +248,11 @@ def export(root,target,source=False):
     browser=load('browser_selection',data/'task04_browser_settings.json').get('browser','edge')
     env=dict(disk_extension=detail(local).get('version'),browser=browser if browser in ('edge','chrome','firefox','adspower','default') else 'unknown',
              edge_pair_file=(data/'amazon_dom_client_edge.json').is_file(),other_pair_file=(data/'amazon_dom_client.json').is_file(),integrity=integrity)
-    summary=dict(version='V1.12.49',schema=2,created=datetime.now().astimezone().isoformat(),product_id=pid,job_id=jid,
+    summary=dict(version='V1.12.50',schema=2,created=datetime.now().astimezone().isoformat(),product_id=pid,job_id=jid,
                  reports=reports,check_counts=dict(counts),notes=notes,omitted=sorted(set(issues)),source_files=[k for k in payload if k.startswith('source/')],trace_count=len(trace))
     put('diagnosis.json',summary);put('reports_inventory.json',inventory);put('environment.json',env)
     put('image_jobs.json',jobs);put('timeline.json',sorted(timeline,key=lambda x:x['time']));put('browser_trace.json',trace)
-    text=['智赢工作台诊断 V1.12.49','商品 '+str(pid)+'   任务 '+str(jid),'批次阶段 '+str(batch.get('phase'))+'   状态 '+str(batch.get('status')),
+    text=['智赢工作台诊断 V1.12.50','商品 '+str(pid)+'   任务 '+str(jid),'批次阶段 '+str(batch.get('phase'))+'   状态 '+str(batch.get('status')),
           '生成核对 '+str(dict(counts)),'扩展采样 %d 次'%len(trace),'磁盘扩展 '+str(env['disk_extension'])+'   最近响应版本 '+str(trace[-1].get('extension_version') if trace else '未知'),
           *notes,'未读取或校验异常 %d 项，详见 diagnosis.json 和 reports_inventory.json。'%len(summary['omitted']),
           'image_jobs.json 为当前商品任务历史。browser_trace.json 中 requested_index 从 0 起，-1 为整批核对，slot 从 1 起。']

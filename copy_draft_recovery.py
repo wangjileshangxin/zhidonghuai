@@ -33,6 +33,8 @@ def candidates(root, pid, url, source, fixed, prior=None):
             prompt=r.get('prompt'); token=r.get('task_token')
             if not isinstance(prompt,str) or not prompt or not isinstance(token,str) or token not in prompt:continue
             found[fingerprint(normalized(prompt))]=prompt
+            from doubao_draft_bridge import list_forms
+            for form in list_forms(prompt):found[fingerprint(form)]=form
         except (TypeError,ValueError):continue
     # Match a documented damaged paste only to authorize replacement, never Send.
     from copy_contract_v39 import dimension_text,reply_markers

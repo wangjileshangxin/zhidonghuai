@@ -1082,11 +1082,55 @@ class Browser:
     def verify_doubao_draft(self,phase,expected):
         from doubao_draft_bridge import verify_draft
         self.check_copy(True)
-        diag=self.draft_diagnostics.setdefault(phase,{})
+        from doubao_draft_bridge import CopyProbe
+        diag=CopyProbe()
+        self.draft_diagnostics[phase]=diag
         if getattr(self,'draft_progress',None):self.draft_progress(phase)
         verify_draft(self.root,self.address(),expected,diag,require_reply=bool(getattr(self,'fixed_chat_id',None)))
         self.check_copy(True)
         require(diag.get('verified') is True,'豆包输入框未核实，不发送')
+
+    def verify_copy_paste(self,phase,prompt):
+        from doubao_draft_bridge import normalized,fingerprint
+        from image_dom import check_batch_abort
+        d=self.draft_diagnostics
+        for attempt in range(3):
+            try:
+                self.verify_doubao_draft(phase,prompt)
+                return
+            except RuntimeError:
+                proof=d.get(phase,{})
+                actual=getattr(proof,'observed',None)
+                if not (getattr(self,'fixed_chat_id',None) and actual and proof.get('state')=='text_mismatch'
+                        and proof.get('actual_sha256')==fingerprint(normalized(actual))
+                        and proof.get('expected_sha256')==fingerprint(normalized(prompt))
+                        and not d.get('send_action_started')):raise
+                end=re.search(r'文案结束：(\d{9} [a-f0-9]{32})\s*$',prompt)
+                if not end:raise
+                identity=end.group(1)
+                start='文案开始：'+identity
+                if (prompt.count(start)!=1 or actual.count(start)!=1 or actual.count('文案开始：')!=1
+                        or actual.count('文案结束：')!=1 or not actual.rstrip().endswith('文案结束：'+identity)
+                        or normalized(actual).split(start)[1]!=normalized(prompt).split(start)[1]
+                        or not normalized(actual).startswith(normalized(prompt)[:48])):raise
+            check_batch_abort()
+            # Re-read the exact damaged editor before each replacement or cleanup.
+            self.verify_doubao_draft('repair_guard',normalized(actual))
+            if attempt==2:
+                self.check_copy(True);check_batch_abort()
+                self.keyboard.send_keys('^a',pause=.05)
+                self.keyboard.send_keys('{BACKSPACE}',pause=.05)
+                self.verify_doubao_draft('repair_empty','')
+                d['mismatch_cleared']=True
+                raise RuntimeError('本次文案粘贴两次修复仍未通过，已核实输入框清空，未发送。')
+            value=prompt.replace('\r\n','\n').replace('\n','\r\n') if not attempt else re.sub(r'(?m)^[ \t]*[-*•][ \t]+(?=[A-Za-z\u4e00-\u9fff【])','',prompt)
+            seq=self.clip.set(value)
+            self.verify_doubao_draft('repair_dispatch',normalized(actual))
+            require(self.clip.seq()==seq and self.clip.get()==value,'文案剪贴板已变化')
+            self.check_copy(True);check_batch_abort()
+            d['repair_attempts']=attempt+1
+            self.keyboard.send_keys('^a',pause=.05)
+            self.keyboard.send_keys('^v',pause=.05)
 
     def recover_verified_draft(self, prompt, pid, url, source, prior=None, checkpoint=lambda **kw:None):
         from fixed_dialogs import role_id,select_existing
@@ -1107,7 +1151,9 @@ class Browser:
             if len(edits)==1:edits[0].set_focus();time.sleep(.12)
         except Exception:pass
         self.draft_diagnostics={'method':'recover_existing_text_draft','send_action_started':False}
-        diag=self.draft_diagnostics.setdefault('existing_draft',{})
+        from doubao_draft_bridge import CopyProbe
+        diag=CopyProbe()
+        self.draft_diagnostics['existing_draft']=diag
         try:verify_draft(self.root,self.address(),prompt,diag,timeout=4,require_reply=True)
         except Exception:
             if diag.get('state')!='text_mismatch':raise
@@ -1149,6 +1195,18 @@ class Browser:
                 return 'verified_empty_draft_pasted'
             options=candidates(self.root,pid,url,source,fixed,prior)
             old=options.get(diag.get('actual_sha256'))
+            # A prior unsent editor must still match its archived damaged readback.
+            if old is None and prior and getattr(diag,'observed',None):
+                previous=(prior.get('doubao_draft_diagnostics') or {}).get('after_paste') or {}
+                original=prior.get('prompt') or ''
+                token=prior.get('task_token') or ''
+                text=diag.observed
+                if (previous.get('state')=='text_mismatch' and previous.get('expected_sha256') in options
+                    and previous['expected_sha256']==fingerprint(normalized(original))
+                    and previous.get('actual_sha256')==fingerprint(normalized(text))
+                    and prior.get('fixed_chat_id')==fixed and re.fullmatch('[a-f0-9]{32}',token)
+                    and text.count('文案开始：'+pid+' '+token)==1 and text.rstrip().endswith('文案结束：'+pid+' '+token)):
+                    old=normalized(text)
             require(old is not None and diag.get('actual_normalized_chars',0)>0,
                     '豆包已有草稿，但与本商品未发送记录不一致；未覆盖、未发送。')
             # Repeat exact editor proof immediately before replacing text. An
@@ -1159,7 +1217,7 @@ class Browser:
             require(self.clip.seq()==seq and self.clip.get()==prompt,'文案剪贴板发生变化')
             self.verify_doubao_draft('before_replace_dispatch',old)
             self.keyboard.send_keys('^a',pause=.05);self.keyboard.send_keys('^v',pause=.05)
-            self.verify_doubao_draft('after_replace',prompt)
+            self.verify_copy_paste('after_replace',prompt)
             checkpoint(draft_replaced_verified=True,doubao_draft_diagnostics=self.draft_diagnostics)
         self.expected_prompt=prompt;self.visual_draft=True
         self.reply_focus_recovered=False;self.reply_copy_attempted=False
@@ -1189,7 +1247,7 @@ class Browser:
             self.draft_diagnostics['paste_intent']=True
             a.paste()
         self.draft_diagnostics['paste_dispatched']=True
-        self.verify_doubao_draft('after_paste',prompt)
+        self.verify_copy_paste('after_paste',prompt)
         self.visual_draft=True
 
     def paste_prompt(self,prompt):
