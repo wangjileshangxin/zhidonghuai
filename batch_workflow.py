@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.56'
+VERSION='V1.12.57'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -302,6 +302,64 @@ def _gallery_retry(g,d):
         and d.get('gallery_navigation',[])==[] and bool(d.get('finished_at'))
         and all(g.get(k) and g[k]==d.get(k) for k in ('job_id','product_id','platform','count','run_id','fixed_chat_id','conversation_id','image_turn_token')))
 
+
+def paste_key(j,pid):
+    import hashlib,json
+    if not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}-[0-9a-f]{12}',j.name) or j.is_symlink():return
+    if any((j/k).exists() or (j/k).is_symlink() for k in IMAGE_ATTEMPTS[2:]+('manual_image_check.json','empty_paste_backup.json','.operation.lock')):return
+    paths=[j/k for k in ('job.json',*IMAGE_ATTEMPTS[:2])]
+    if not all(p.is_file() and not p.is_symlink() for p in paths):return
+    blobs=[p.read_bytes() for p in paths]
+    meta,a,b=[json.loads(x.decode('utf-8-sig')) for x in blobs]
+    n=a.get('count')
+    if type(n)!=int or not 1<=n<=20:return
+    if meta.get('status')!='ready_for_ai' or meta.get('remote_submitted') is not False:return
+    for r in (meta,a,b):
+        if (r.get('product_id'),r.get('job_id'),r.get('count'))!=(pid,j.name,n):return
+    for r in (a,b):
+        if r.get('status')!='auto_draft_outcome_unverified' or r.get('phase')!='wait_composer_after_images':return
+        if r.get('clipboard_source')!='zhiying_original_ole' or r.get('paste_dispatched') is not True or r.get('preview_count')!=0:return
+        if not all(r.get(k) and r[k]==a[k] for k in ('run_id','finished_at','fixed_chat_id','image_turn_token')):return
+        if any(r.get(k) is not False for k in ('attachment_count_verified','prompt_copied','prompt_verified','erp_modified','remote_submitted','generation_submitted','generation_submitted_by_program','return_authorized')):return
+        if any(r.get(k) for k in ('send_intent','send_dispatched','prompt_paste_intent','prompt_paste_dispatched','manual_submission_confirmed')):return
+        obs=r.get('attachment_observations') or []
+        if len(obs)<3 or any(o.get('expected_attachment_count')!=n or o.get('visible_thumbnail_count')!=0 or o.get('attachment_count_verified') or o.get('loading_thumbnail_count') or o.get('unknown_thumbnail_count') for o in obs):return
+    return dict(product_id=pid,job_id=j.name,count=n,digests=[hashlib.sha256(x).hexdigest() for x in blobs])
+
+def paste_receipt(root,pid,j):
+    return Path(root)/'data'/'abandoned_pastes'/pid/(j.name+'.json')
+
+def released_paste(root,pid,j):
+    p=paste_receipt(root,pid,j)
+    if not p.exists() and not p.is_symlink():return False
+    key=paste_key(j,pid)
+    require(key and not p.is_symlink() and read(p)==dict(operator_confirmed=True,key=key),'旧粘贴任务记录已变化，禁止重新发送。')
+    return True
+
+def stale_paste(root,pid):
+    data=Path(root)/'data'
+    if not product_id(pid) or _held(root,pid) or not (data/REPORT).is_file():return
+    prev=read(data/REPORT)
+    if prev.get('status')!='stopped' or prev.get('current_product_id')!=pid or prev.get('phase')!='image_history':return
+    if (data/'deferred_images'/(pid+'.json')).exists():return
+    base=Path(read_config(data/'config.json')['output']).expanduser()
+    jobs=base/pid/'image_jobs'
+    if not base.is_absolute() or not jobs.is_dir() or jobs.is_symlink() or jobs.parent.is_symlink():return
+    candidates=[j for j in jobs.iterdir() if j.is_dir() and any((j/k).exists() for k in IMAGE_ATTEMPTS+('manual_image_check.json',)) and not released_paste(root,pid,j)]
+    if len(candidates)!=1:return
+    j=candidates[0]
+    if _replaced_path(root,pid,j).exists():return
+    key=paste_key(j,pid)
+    if key:return j,key
+
+def release_paste(ops,pid,candidate):
+    j,key=candidate
+    ops.verify_product(pid)
+    ops.verify_photo_total(pid,key['count'],original_only=True)
+    ops.verify_product(pid)
+    require(stale_paste(ops.root,pid)==candidate,'旧任务已改变，未重新取图。')
+    write_json(paste_receipt(ops.root,pid,j),dict(operator_confirmed=True,key=key))
+
 def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False):
     require(product_id(pid),'商品编号格式异常。')
     base=Path(read_config(Path(root)/'data'/'config.json')['output']).expanduser()
@@ -314,6 +372,7 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
     for job in sorted(jobs.iterdir()):
         if not job.is_dir():continue
         require(not job.is_symlink(),'检测到图片任务目录链接，停止。')
+        if released_paste(root,pid,job):continue
         replacement=_replaced_path(root,pid,job)
         if replacement.is_file():
             action=read(replacement)

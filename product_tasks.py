@@ -55,6 +55,8 @@ def reconnect(ops,pid):
     pending=[]
     for j in jobs.iterdir() if jobs.exists() else []:
         require(not j.is_symlink(),'图片目录异常')
+        from batch_workflow import released_paste
+        if j.is_dir() and released_paste(root,pid,j):continue
         if not j.is_dir() or _replaced_path(root,pid,j).exists():continue
         if (j/'manual_image_check.json').exists() or (j/'erp_submit.json').exists():continue
         if any((j/k).exists() for k in IMAGE_ATTEMPTS) or (j/'visual_download.json').exists():pending.append(j)
