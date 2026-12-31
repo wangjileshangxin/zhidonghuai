@@ -21,13 +21,41 @@ async function imageTurn(job){
   const leaves=marks.filter(e=>!marks.some(m=>m!==e&&e.contains(m)));
   if(leaves.length!==1)return fail(leaves.length?'duplicate_marker':'marker_not_loaded');
   const m=leaves[0];
-  for(let p=m.parentElement;p&&p!==document.body;p=p.parentElement){
+
+  // The gallery and footer can be siblings of the user prompt in one shared wrapper.
+  // Bound the interval by the nearest generation header and this exact footer.
+  const user='[data-message-author-role=user],[data-role=user],[data-testid="send_message"],[data-testid="attachment-image-card"],textarea,[contenteditable=true]';
+  const assistant='[data-message-author-role=assistant],[data-role=assistant],[data-testid="receive_message"]';
+  const before=(a,b)=>!a.contains(b)&&!b.contains(a)&&!!(a.compareDocumentPosition(b)&4);
+  const visible=e=>e.getClientRects().length&&painted(e,document.body);
+  function interval(){
+   const titles=[...document.querySelectorAll('span,p,div,strong,label,h3,h4')].filter(e=>
+    before(e,m)&&!e.closest(excluded+','+user)&&e.textContent.length<45&&
+    /^(已完成图片生成|图片生成完成|已生成图片)$/.test(clean(e.textContent))&&visible(e));
+   const h=titles.at(-1);
+   if(!h)return fail('reply_boundary_no_header');
+   const between=e=>before(h,e)&&before(e,m);
+   const range=document.createRange();range.setStartAfter(h);range.setEndBefore(m);
+   if(/本批(?:完成|图号):[a-f0-9]{20}/i.test(clean(range.toString())))return fail('reply_boundary_other_token');
+   const parent=range.commonAncestorContainer;
+   if([...parent.querySelectorAll(user+',[data-testid="message_action_copy"]')].some(e=>between(e)&&visible(e)))
+     return fail('reply_boundary_message');
+   const imgs=[...parent.querySelectorAll('img')].filter(e=>between(e)&&visible(e)&&!e.closest(excluded+','+user));
+   const owners=new Set([h,...imgs,m].map(e=>e.closest(assistant)).filter(Boolean));
+   if(owners.size>1)return fail('reply_boundary_multiple_replies');
+   if(!imgs.length)return fail('reply_boundary_no_images');
+   return imgs;
+  }
+  if(m.closest(user))return fail('reply_boundary_message');
+  for(let p=m.parentElement;p;p=p.parentElement){
    const txt=clean(p.innerText||'');
-   if(p.querySelector('[contenteditable=true],textarea,[data-testid="attachment-image-card"],[data-message-author-role=user]')||
+   const shared=p===document.body||p.querySelector(user)||
       p.querySelectorAll('[data-testid="message_action_copy"]').length>1||
-      (txt.match(/本批完成[:：][0-9a-f]{20}/ig)||[]).length!==1||/本批图号[:：][0-9a-f]{20}/i.test(txt))return fail('reply_boundary');
+      (txt.match(/本批完成[:：][0-9a-f]{20}/ig)||[]).length!==1||/本批图号[:：][0-9a-f]{20}/i.test(txt);
+   const candidates=shared?interval():p.querySelectorAll('img');
+   if(!candidates)return null;
    const groups=[];
-   for(const e of p.querySelectorAll('img')){
+   for(const e of candidates){
     const r=e.getBoundingClientRect();
     if(r.width<96||r.height<96||e.closest('[role=button][aria-label="avatar"]')||!painted(e,p))continue;
     if(!(e.compareDocumentPosition(m)&4))return fail('image_after_marker');
@@ -35,6 +63,7 @@ async function imageTurn(job){
     if(!g){g={r,items:[]};groups.push(g)}
     g.items.push(e)
    }
+   if(shared&&groups.length!==job.count)return fail('image_count_'+groups.length+'_of_'+job.count);
    if(!groups.length)continue;
    if(groups.length<job.count)continue;
    if(groups.length!==job.count)return fail('image_count_'+groups.length+'_of_'+job.count);
@@ -73,14 +102,14 @@ async function imageTurn(job){
      if(pending.loading==='lazy')pending.loading='eager';
      pending.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
    }
-   if(attempt>=9&&!pending&&!imgs)return {status:reason};
+   if(attempt>=9&&!pending&&!imgs)return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason};
    await new Promise(resolve=>setTimeout(resolve,300));
    const next=find();
    if(next&&imgs&&signature(next)===previous&&next.every((e,i)=>e===imgs[i])){imgs=next;break}
    imgs=next;previous=signature(next);
    if(attempt===23)return {status:imgs?'unstable_images':reason,diagnostic:diag};
  }
- if(!imgs)return {status:reason};
+ if(!imgs)return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason};
  if(job.index===-1)return {status:'ok',count:imgs.length};
  const i=job.index,el=imgs[i];
  if(!el)return {status:'no_image'};
@@ -119,7 +148,7 @@ async function imageTurn(job){
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-153',client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};

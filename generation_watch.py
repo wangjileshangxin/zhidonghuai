@@ -435,7 +435,7 @@ def review_fixed(ctx,uid):
             for attempt in range(2):
                 q=read_turn(root,cid,token,n,background=True,max_wait=56)
                 state=q.get('status')
-                out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+                out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),at=now()))
                 if state not in ('timeout','no_extension_contact') or attempt:
                     break
                 write_json(report,out)
@@ -445,7 +445,7 @@ def review_fixed(ctx,uid):
                 time.sleep(2)
                 q=read_turn(root,cid,token,n,background=True,max_wait=56)
                 state=q.get('status')
-                out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+                out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),at=now()))
             if state=='different_browser_pairing':
                 out.update(status='generation_unconfirmed',phase='pairing_required',error='扩展身份与保存的配对不一致。请点左侧“重新配对浏览器”，再继续原商品，未重发。')
                 break
@@ -462,7 +462,7 @@ def review_fixed(ctx,uid):
                     raise StageError('旧结果读取失败（'+str(state)+'），请检查配对扩展和唯一的固定修图页。未重发。')
                 require((q.get('cid'),q.get('token'),q.get('index'))==(cid,token,-1),'复核旧结果时对话或批号改变。')
                 out.update(status='generation_unconfirmed',phase='previous_unconfirmed',
-                           error='旧批次 '+token+' 未核实 '+str(n)+' 张结果（'+str(state)+'），本轮未重新投图、未进入生成等待。')
+                           error=('请重新加载智赢扩展 1.5.3 并刷新修图页。' if state=='reply_boundary' and not q.get('layout_reader') else '')+'旧批次 '+token+' 未核实 '+str(n)+' 张结果（'+str(state)+'），本轮未重新投图、未进入生成等待。')
                 break
             require((q.get('cid'),q.get('token'),q.get('count'),q.get('index'))==(cid,token,n,-1)
                     and type(q.get('count')) is int,'旧结果的对话、图号或张数不符。')
