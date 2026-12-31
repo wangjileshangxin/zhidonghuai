@@ -46,51 +46,199 @@ def compact(r):
                 if isinstance(rect,dict):out[key]={k:rect[k] for k in ('x','y','w','h') if type(rect.get(k)) is int}
     return out
 
+# Export only structured evidence. Browser credentials, signed URLs, page text,
+# prompts, screenshots, client IDs and local paths never enter the package.
+from collections import Counter
+import time
+SOURCES+=('generation_watch.py','image_dom.py','visual_download.py','erp_return.py','erp_submit.py',
+          'product_steps.py','amazon_dom_extension/images.js','amazon_dom_extension/page-inject.js')
+FLAGS.update('connected background complete lazy visible active discarded fixed_match token_match previous_result_only resume_generation image_upload_possible attachment_count_verified click_intent actual_result_count_verified program_clicked_send'.split())
+NUMBERS.update('expected_count elapsed_ms connect_ms rejected_clients received_bytes tab_count requested_index width height natural_width natural_height http_status resource_bytes marker_count group_count duration_ms received_count observed_added_count bytes'.split())
+CODES.update('batch_ref extension_version source_kind resource_type fetch_error image_reader method completion_basis completion_evidence copy_run_id clipboard_source source_type visibility error_type'.split())
+TIMES='at created_at started_at updated_at finished_at send_intent_at send_dispatched_at'.split()
+JID=r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-[0-9a-f]{12}'
+def stamp(value):
+    return hashlib.sha256(str(value).encode()).hexdigest()[:16] if value else None
+
+def detail(r):
+    if not isinstance(r,dict):return {}
+    out=compact(r)
+    for k in TIMES:
+        if isinstance(r.get(k),str) and re.fullmatch(r'[0-9T :.Z+\-]{8,40}',r[k]):out[k]=r[k]
+    for k in ('checks','observations','attachment_observations','paste_events','focus_events','rebind_checks','gallery_items','fallbacks','viewport_events','slots','elements','products','files'):
+        rows=r.get(k)
+        if isinstance(rows,list):
+            cap=1000 if k=='products' else 500
+            out[k]=[detail(x) for x in rows[-cap:] if isinstance(x,dict)]
+            if len(rows)>cap:out[k+'_omitted']=len(rows)-cap
+    for k in ('input_proof','metadata','previous_observation','browser_source_diagnostics','turn_proof','diagnostic'):
+        if isinstance(r.get(k),dict):out[k]=detail(r[k])
+    if isinstance(r.get('steps'),dict):
+        out['steps']={k:detail(v) for k,v in r['steps'].items() if k in ('archive','prepare','browser','copy','download')}
+    if r.get('image_turn_token'):out['batch_ref']=stamp(r['image_turn_token'])
+    if r.get('fixed_chat_id') and r.get('conversation_id'):out['fixed_match']=r['fixed_chat_id']==r['conversation_id']
+    for field in ('error','send_error','skip_reason'):
+        value=r.get(field)
+        if isinstance(value,str) and value:
+            out[field+'_ref']=stamp(value)
+            out[field+'_signals']=[s for s in ('OpenClipboard','拒绝访问','未重发','已发送','重新复制','旧批次','旧结果','没有文件','未找到','加载','草稿','扩展','配对','批号','画面','下载','超时','timeout','reply_boundary','images_loading','marker_not_loaded','different_browser_pairing','no_extension_contact','图片数量','手动跳过','人工跳过','保存','已变化','权限','未核实','未通过','失败') if s in value]
+    return out
+
+def probe(root,job,result,connected,rejected,start,linked,size):
+    # One bounded record per request, independent of mutable generation.json.
+    try:
+        ref=stamp(job['token'])
+        d=Path(root)/'data'/'image_traces'
+        if d.is_symlink():return
+        d.mkdir(exist_ok=True)
+        event=detail(result);event.pop('job_id',None)
+        event.update(at=datetime.now().astimezone().isoformat(timespec='milliseconds'),batch_ref=ref,
+              connected=connected,rejected_clients=rejected,background=bool(job.get('background')),
+              requested_index=job['index'],expected_count=job['count'],received_bytes=size,
+              elapsed_ms=round((time.monotonic()-start)*1000),connect_ms=round((linked-start)*1000) if linked is not None else None)
+        path=d/(ref+'.jsonl')
+        if path.is_symlink():return
+        if path.exists() and path.stat().st_size>4*1024*1024:path.replace(d/(ref+'.previous'))
+        with path.open('a',encoding='utf8') as f:f.write(json.dumps(event,ensure_ascii=False)+'\n')
+    except Exception:pass  # diagnostics cannot stop the business operation
+
 def export(root,target,source=False):
-    from batch_workflow import blocked_pair,product_id,read
-    root=Path(root);data=root/'data'
-    reports={};missing=[]
-    def add(name,path):
-        if not path.is_file():return {}
+    root=Path(root);data=root/'data';target=Path(target)
+    reports={};inventory={};payload={};issues=[];notes=[];timeline=[];jobs={};trace=[]
+    def put(name,obj):
+        payload[name]=json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False).encode()
+    def load(name,p):
         try:
-            if path.is_symlink() or path.stat().st_size>16*1024*1024:raise ValueError()
-            r=read(path)
-            if not isinstance(r,dict):raise ValueError()
-            reports[name]=compact(r);return r
-        except (OSError,ValueError,TypeError):
-            missing.append(name);return {}
-    for name in ('release_check_result','batch_workflow_result','workflow_integrated_result','task03e6_run','task04a_result',
-                 'task04b86_result','batch_paste_result','auto_draft_result','generation_result','visual_download_result'):
-        r=add(name,data/(name+'.json'))
-        if name=='batch_workflow_result':batch=r
-        if name=='task04a_result':active=r
-    pair=blocked_pair(batch)
-    if pair:reports['batch_workflow_result']['blocking_product_id']=pair[0]
-    for pid in set(pair or ())|{batch.get('current_product_id') if product_id(batch.get('current_product_id')) else None}:
-        if product_id(pid):
-            add('parked_'+pid,data/'skipped_products'/pid/'reason.json')
-            add('manual_'+pid,data/'manual_holds'/(pid+'.json'))
-    if product_id(active.get('product_id')):
+            if p.is_symlink():raise ValueError('link')
+            st=p.stat()
+            if st.st_size>16*1024*1024:raise ValueError('size')
+            r=json.loads(p.read_text(encoding='utf-8-sig'))
+            if not isinstance(r,dict):raise TypeError()
+            inventory[name]=dict(state='ok',bytes=st.st_size,mtime=datetime.fromtimestamp(st.st_mtime).astimezone().isoformat())
+            return r
+        except FileNotFoundError:inventory[name]=dict(state='absent')
+        except Exception as e:
+            inventory[name]=dict(state=type(e).__name__);issues.append(name)
+        return {}
+    def add(name,p):
+        r=load(name,p)
+        if r:
+            try:reports[name]=detail(r)
+            except Exception:issues.append(name);inventory[name]['state']='invalid_fields';return {}
+        return r
+    for name in ('release_check_result','batch_workflow_result','workflow_integrated_result','task03abc_result','task03e_result','task03e6_run','task04a_result','task04b86_result','batch_paste_result','auto_draft_result','generation_result','visual_download_result','erp_return_result','erp_submit_result','amazon_copy_result','amazon_source_result','auto_return_handoff_result'):
+        add(name,data/(name+'.json'))
+    batch=reports.get('batch_workflow_result',{});active=reports.get('task04a_result',{})
+    pid=batch.get('current_product_id') or active.get('product_id')
+    if not re.fullmatch('[0-9]{9}',str(pid)):pid=None
+    uid=batch.get('run_id','')
+    if re.fullmatch('[a-f0-9]{32}',uid):
+        folder=data/'batch_history'/uid
+        add('last_batch',folder/'report.json')
+        # Traceback frames and exception classes only. Never include log lines.
+        frames=[]
+        if folder.is_dir() and not folder.is_symlink():
+            for p in sorted(folder.glob('*.log'),reverse=True)[:40]:
+                if p.is_symlink() or not re.fullmatch(r'\d+_[a-zA-Z0-9_]+\.py\.log',p.name):continue
+                try:
+                    with p.open('rb') as f:
+                        f.seek(max(0,p.stat().st_size-131072));lines=f.read().decode('utf8','replace')
+                    frames.append(dict(worker=p.name,frames=re.findall(r'File "[^"\n]*?([\w]+\.py)", line (\d+), in ([\w<>]+)',lines)[-20:],
+                         exceptions=re.findall(r'(?m)^([A-Za-z_][\w.]*(?:Error|Exception|Stopped)):',lines)[-5:]))
+                except OSError:issues.append('worker_log')
+        put('worker_frames.json',frames)
+    jid=batch.get('job_id')
+    if not jid and reports.get('auto_draft_result',{}).get('product_id')==pid:jid=reports.get('auto_draft_result',{}).get('job_id')
+    cfg=load('config',data/'config.json')
+    if pid:
+        for label,p in [('manual',data/'manual_holds'/(pid+'.json')),('parked',data/'skipped_products'/pid/'reason.json'),('copy_review',data/'copy_review_queue'/(pid+'.json')),('deferred',data/'deferred_images'/(pid+'.json'))]:
+            add(label+'_'+pid,p)
         try:
-            job=Path(active['job_folder'])
-            parent=Path(read(data/'config.json')['output']).resolve()/active['product_id']/'image_jobs'
-            if (job.resolve().parent==parent and not job.is_symlink()
-                    and re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-[0-9a-f]{12}',job.name)):
-                for name in ('batch_paste_attempt','auto_draft','generation','visual_download','erp_submit'):
-                    add('job_'+name,job/(name+'.json'))
-                reports['operation_lock']=(job/'review_results'/'.operation.lock').exists()
-        except (KeyError,ValueError,TypeError,OSError):missing.append('job')
-    payload={}
-    if source:
-        manifest=read(root/'release_manifest.json')['files']
-        for name in SOURCES:
+            parent=Path(cfg['output']).expanduser()
+            if not parent.is_absolute():raise ValueError()
+            base=parent.resolve()/pid/'image_jobs'
+            if base.resolve()!=base or not base.is_dir():raise ValueError()
+            dirs=sorted([p for p in base.iterdir() if re.fullmatch(JID,p.name) and p.is_dir() and not p.is_symlink() and p.resolve().parent==base],reverse=True)
+            if not jid:
+                pointer=load('active_pointer',data/'task04a_result.json')
+                if pointer.get('product_id')==pid:jid=Path(pointer.get('job_folder','')).name
+            for j in dirs:
+                if j.name!=jid and j not in dirs[:8]:continue
+                item={'operation_lock':(j/'review_results'/'.operation.lock').exists()}
+                jobs[j.name]=item
+                for key in ('job','batch_paste_attempt','auto_draft','generation','visual_download','erp_return','erp_submit'):
+                    label=j.name+'/'+key
+                    raw=load(label,j/(key+'.json'))
+                    if not raw:continue
+                    if raw.get('product_id',pid)!=pid or raw.get('job_id',j.name)!=j.name:
+                        issues.append(label+' identity');continue
+                    item[key]=detail(raw)
+                    if j.name==jid:reports['job_'+key]=item[key]
+                if j.name==jid:
+                    reports['operation_lock']=item['operation_lock']
+                    for p in sorted(j.glob('generation_before_review_*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:6]:
+                        if re.fullmatch(r'generation_before_review_[a-f0-9]{32}\.json',p.name):
+                            item[p.stem]=detail(load(p.name,p))
+                    item['result_file_sizes']=[p.stat().st_size for p in j.glob('scheme_b_result*') if p.is_file() and not p.is_symlink()][:20]
+        except Exception as exc:issues.append('archive/'+type(exc).__name__)
+    if jid not in jobs:notes.append('未读到当前任务归档。以下全局记录只作参考。')
+    for key,r in reports.items():
+        if not isinstance(r,dict):continue
+        if (pid and r.get('product_id',pid)!=pid) or (jid and r.get('job_id',jid)!=jid):
+            inventory.setdefault(key,{})['scope']='other_job';continue
+        for t in TIMES:
+            if t in r:timeline.append(dict(time=r[t],report=key,event=t,status=r.get('status')))
+    current=jobs.get(jid,{})
+    gen=current.get('generation',{})
+    draft=current.get('auto_draft',{})
+    if not gen and jid and reports.get('generation_result',{}).get('job_id')==jid:gen=reports['generation_result']
+    ref=gen.get('batch_ref') or draft.get('batch_ref')
+    if ref:
+        for suffix in ('.previous','.jsonl'):
+            p=data/'image_traces'/(ref+suffix)
+            if not p.is_file() or p.is_symlink() or p.parent.is_symlink():continue
+            try:
+                with p.open('rb') as f:
+                    f.seek(max(0,p.stat().st_size-5000000))
+                    for line in f:
+                        try:
+                            x=json.loads(line)
+                            if x.get('batch_ref')==ref:trace.append(detail(x))
+                        except Exception:issues.append('trace_line')
+            except OSError:issues.append('trace_file')
+    checks=gen.get('checks') or gen.get('observations') or []
+    counts=Counter(x.get('status') or x.get('image_extension') or x.get('state') or 'unknown' for x in checks)
+    if draft.get('send_dispatched') and not gen.get('current_turn_verified'):notes.append('已记录发送动作，未确认豆包已生成本批结果。')
+    if draft.get('batch_ref') and gen.get('batch_ref') and draft['batch_ref']!=gen['batch_ref']:notes.append('发送与生成记录的批号不一致。')
+    if not trace:notes.append('没有本批扩展逐次记录。升级前未采集的现场状态无法补回。')
+    last=next((x for x in reversed(trace or checks) if x.get('load_reason')),None)
+    if last:notes.append('最近一次加载异常：第 %s 张，%s，图层 %s，已就绪 %s。'%(last.get('slot'),last['load_reason'],last.get('layers'),last.get('ready_layers')))
+    elif counts['images_loading']:notes.append('已有加载等待记录，但缺少具体图层证据，不能确定是懒加载还是资源损坏。')
+    if any(x.get('scope')=='other_job' for x in inventory.values()):notes.append('存在其他任务的全局报告，已在清单标记 other_job，不纳入当前时间线。')
+    manifest=load('manifest',root/'release_manifest.json').get('files',{})
+    integrity={}
+    for name in SOURCES+('amazon_dom_extension/manifest.json','amazon_dom_extension/worker.js'):
+        try:
             f=root/name
-            if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
-                missing.append(name);continue
-            payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.39',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
-                 omitted=missing,source_files=list(payload))
-    payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
+            if f.is_symlink() or f.stat().st_size>3000000:raise ValueError()
+            raw=f.read_bytes();ok=hashlib.sha256(raw).hexdigest()==manifest.get(name)
+            integrity[name]=ok
+            if source and ok and name in SOURCES:payload['source/'+name]=raw
+            if not ok:issues.append(name)
+        except Exception:issues.append(name)
+    local=load('extension_manifest',root/'amazon_dom_extension/manifest.json')
+    browser=load('browser_selection',data/'task04_browser_settings.json').get('browser','edge')
+    env=dict(disk_extension=detail(local).get('version'),browser=browser if browser in ('edge','chrome','firefox','adspower','default') else 'unknown',
+             edge_pair_file=(data/'amazon_dom_client_edge.json').is_file(),other_pair_file=(data/'amazon_dom_client.json').is_file(),integrity=integrity)
+    summary=dict(version='V1.12.40',schema=2,created=datetime.now().astimezone().isoformat(),product_id=pid,job_id=jid,
+                 reports=reports,check_counts=dict(counts),notes=notes,omitted=sorted(set(issues)),source_files=[k for k in payload if k.startswith('source/')],trace_count=len(trace))
+    put('diagnosis.json',summary);put('reports_inventory.json',inventory);put('environment.json',env)
+    put('image_jobs.json',jobs);put('timeline.json',sorted(timeline,key=lambda x:x['time']));put('browser_trace.json',trace)
+    text=['智赢工作台诊断 V1.12.40','商品 '+str(pid)+'   任务 '+str(jid),'批次阶段 '+str(batch.get('phase'))+'   状态 '+str(batch.get('status')),
+          '生成核对 '+str(dict(counts)),'扩展采样 %d 次'%len(trace),'磁盘扩展 '+str(env['disk_extension'])+'   最近响应版本 '+str(trace[-1].get('extension_version') if trace else '未知'),
+          *notes,'未读取或校验异常 %d 项，详见 diagnosis.json 和 reports_inventory.json。'%len(summary['omitted']),
+          'image_jobs.json 为当前商品任务历史。browser_trace.json 中 requested_index 从 0 起，-1 为整批核对，slot 从 1 起。']
+    payload['00_诊断摘要.txt']='\n'.join(text).encode('utf-8-sig')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:
         for name,raw in payload.items():z.writestr(name,raw)
     with zipfile.ZipFile(target) as z:

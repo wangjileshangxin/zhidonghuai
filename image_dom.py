@@ -14,7 +14,7 @@ def check_batch_abort():
 
 class Reader:
  def __init__(self,root,cid,token,count,index):
-    self.edge_only=edge_selected(root)
+    self.rejected=0;self.edge_only=edge_selected(root)
     self.client=json.loads(extension_pin(root).read_text(encoding='utf-8-sig'))['client_id']
     require(ID_RE.fullmatch(self.client),'请先配对原扩展')
     self.job=dict(kind='image_turn',job_id=secrets.token_hex(16),url='https://doubao.com/chat/'+cid,cid=cid,token=token,count=count,index=index)
@@ -22,6 +22,7 @@ class Reader:
  def route(self,path,b):
     j=self.job
     if not isinstance(b,dict) or b.get('client_id')!=self.client:
+        self.rejected+=1
         if path=='/job' and isinstance(b,dict) and b.get('image_protocol')==1 and ID_RE.fullmatch(str(b.get('client_id',''))) and not self.connected and self.reason=="no_extension_contact":
             self.reason="different_browser_pairing" 
         return 403,{}
@@ -52,6 +53,10 @@ def read_turn(root,cid,token,count,index=-1,*,background=False,max_wait=None):
             if time.monotonic()>=(linked+38 if linked is not None else start+38):break
             server.handle_request()
     v=r.result or {'status':'timeout' if r.connected else r.reason}
+    try:
+        from zy_diagnostics import probe
+        probe(root,r.job,v,r.connected,r.rejected,start,linked,r.size)
+    except Exception:pass
     if r.parts and v.get('status')=='ok':v['raw']=base64.b64decode(''.join(r.parts),validate=True)
     return v
 

@@ -12,6 +12,7 @@ async function imageTurn(job){
    }
    return true;
  }
+ const evidence={};
  let reason='no_images';
  function fail(s){reason=s;return null}
  function find(){
@@ -19,6 +20,7 @@ async function imageTurn(job){
   if(!same())return fail('chat_not_visible');
   const marks=[...document.querySelectorAll('p,span,div,li,code,strong')].filter(e=>e.children.length<16&&e.textContent.length<180&&clean(e.textContent).includes(job.token)&&!e.closest(excluded)&&e.getClientRects().length&&(clean(e.textContent)===marker||(!e.querySelector('img')&&clean(e.innerText||'').endsWith(marker)&&!e.innerText.includes('本批图号'))));
   const leaves=marks.filter(e=>!marks.some(m=>m!==e&&e.contains(m)));
+  evidence.marker_count=leaves.length; evidence.group_count=0;evidence.slots=[];
   if(leaves.length!==1)return fail(leaves.length?'duplicate_marker':'marker_not_loaded');
   const m=leaves[0];
 
@@ -63,6 +65,17 @@ async function imageTurn(job){
     if(!g){g={r,items:[]};groups.push(g)}
     g.items.push(e)
    }
+   // Dimensions and URL schemes only. Never record the resource address.
+   if(groups.length){
+    evidence.group_count=groups.length;
+    evidence.slots=groups.slice(0,20).map((g,i)=>({
+      slot:i+1,layers:g.items.length,width:Math.round(g.r.width),height:Math.round(g.r.height),
+      elements:g.items.slice(0,8).map(e=>({
+        complete:e.complete,lazy:e.loading==='lazy',natural_width:e.naturalWidth,natural_height:e.naturalHeight,
+        source_kind:/^(https|blob|data):/.exec(e.currentSrc||e.src)?.[1]||(e.src?'other':'empty')
+      }))
+    }));
+   }
    if(shared&&groups.length!==job.count)return fail('image_count_'+groups.length+'_of_'+job.count);
    if(!groups.length)continue;
    if(groups.length<job.count)continue;
@@ -106,6 +119,7 @@ async function imageTurn(job){
   }
   return fail('no_images')
  }
+ async function measure(){
  const signature=arr=>arr&&arr.map(e=>e.currentSrc||e.src).join('\n');
  let imgs=find(),previous=signature(imgs);
  // Avoid background-tab timer throttling. Python already verifies twice.
@@ -139,7 +153,7 @@ async function imageTurn(job){
  const raw=await new Promise(resolve=>{
   const id=crypto.randomUUID();
   function end(url){clearTimeout(t);removeEventListener('message',on);resolve(url)}
-  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id)end(e.data.url)}
+  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id){evidence.method=({"接口原图":"api","组件原图":"component","缩略图":"thumbnail"})[e.data.source]||"unknown";end(e.data.url)}}
   const t=setTimeout(()=>end(null),1800);
   addEventListener('message',on);window.postMessage({type:'zy:lookup',id,src},location.origin);
  });
@@ -147,25 +161,28 @@ async function imageTurn(job){
  if(raw){
   try{
    const resp=await fetch(raw,{signal:AbortSignal.timeout(6500),credentials:'same-origin'});
+   evidence.http_status=resp.status;evidence.resource_type=/^image\/(png|jpeg|webp)/i.exec(resp.headers.get("content-type")||"")?.[1]||"other";
    if(resp.ok&&/^image\/(jpeg|png|webp)\b/i.test(resp.headers.get('content-type')||'')){
-    const blob=await resp.blob();
+    const blob=await resp.blob();evidence.resource_bytes=blob.size;
     if(blob.size<12582912){
      const uri=await new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(f.result);f.onerror=rej;f.readAsDataURL(blob)});
      if(find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
      result.bytes=uri.split(',')[1];
     }
    }
-  }catch{result.reason='fetch_failed'}
+  }catch(err){evidence.fetch_error=err.name;result.reason='fetch_failed'}
  }
  if(!same()||find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
  const r=el.getBoundingClientRect();result.rect=[r.left,r.top,r.right,r.bottom];
  if(!result.bytes&&!result.reason)result.reason='resource_unavailable';
  return result;
+ }
+ const measured=await measure();return {...evidence,...measured};
 }
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',layout_reader:'interval-156',client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-157',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};
