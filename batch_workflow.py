@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.47'
+VERSION='V1.12.48'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -1851,7 +1851,77 @@ def run_batch(root,uid,limit,*,pause_images=False,ops=None,stop=None,emit=lambda
         if isinstance(ops,NativeOps):ops=None
     return result
 
-def manual_image_check(root,report,ctx,ops):
+def detached_return(root):
+    # An old download report is a locator only. Recheck its archived inputs and results.
+    from image_stage import _validated_job
+    from erp_return import checked_paths
+    from return_handoff import automatic_paths
+    from deferred_images import same_preparation
+    import hashlib
+    data=root/'data';ptr=data/'task04a_result.json'
+    d=read(data/'visual_download_result.json')
+    pid=d.get('product_id');jid=d.get('job_id');count=d.get('count')
+    require(product_id(pid) and type(count) is int and 1<=count<=20 and
+            re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{8}-[a-f0-9]{12}',str(jid)) and
+            d.get('status')=='download_file_observed' and d.get('downloaded_count')==count,'没有完整下载记录，未新建或重发。')
+    require(not ptr.is_symlink() and not (data/'pending_image_switch.json').exists() and
+            not (data/'deferred_images'/(pid+'.json')).exists(),'存在待切换任务，未覆盖。')
+    orig=read(data/'task03e6_run.json')
+    require(orig.get('product_id')==pid,'原图归档属于另一商品，请导出详细诊断包。')
+    slots=list((data/'skipped_products'/pid).glob('task04a_*.json'))
+    require(len(slots)<=1 and not (slots and ptr.exists()),'存在多份活动或暂存记录，请先核对。')
+    options=[ptr] if ptr.exists() else slots or list((data/'integrated_runs').glob('*/task04a_result.json'))
+    found=[]
+    for path in options:
+        if path.is_symlink() or path.parent.is_symlink():continue
+        try:a=read(path)
+        except (ValueError,OSError):continue
+        if isinstance(a,dict) and a.get('product_id')==pid and Path(str(a.get('job_folder'))).name==jid:found.append(a)
+    require(found and all(same_preparation(found[0],x) for x in found),'没有找到一致的商品 '+pid+' 任务备份，请保留归档并导出诊断包。')
+    a=found[0];ctx=_validated_job(root,a,orig,read(data/'config.json'),active=True)
+    j=ctx['job']
+    require(j.name==jid and ctx['count']==count and not (j/'erp_submit.json').exists()
+            and not (j/'manual_image_check.json').exists(),'此批已核对或存在提交记录，请勿重复上传。')
+    if slots:
+        why=read(slots[0].parent/'reason.json')
+        require(why.get('job_id')==jid and why.get('product_id')==pid,'暂存任务不符。')
+    ret=read(j/'erp_return'/'return.json')
+    require(ret.get('status')=='stopped_before_dispatch' and ret.get('upload_dispatched') is False
+            and ret.get('erp_modified') is False and ret.get('save_clicked') is False,'上传或保存状态不明，不能重复操作。')
+    paths=checked_paths(ctx,ret)
+    require([hashlib.sha256(p.read_bytes()).digest() for p in paths]==
+            [hashlib.sha256(p.read_bytes()).digest() for p in automatic_paths(ctx,d)],'回填目录与下载图片不一致。')
+    return ctx,a,ret,slots
+
+def restore_return(root,snapshot,ops,manual):
+    from image_stage import JobLock
+    from erp_return import publish
+    ctx,a,ret,slots=snapshot
+    data=root/'data';j=ctx['job'];pid=ctx['product_id'];ptr=data/'task04a_result.json'
+    report=read(data/REPORT)
+    ops.verify_product(pid)
+    require(detached_return(root)==snapshot,'图片任务已变化，请重新核对。')
+    if manual:
+        manual_image_check(root,report,ctx,ops,detached=True)
+    else:
+        with JobLock(ctx):
+            require(not ret.get('filename_verified') and not ret.get('retry_after_check'),'已尝试恢复或已填写文件，请手动核对保存，避免重复上传。')
+            ops.verify_photo_total(pid,ctx['count'],original_only=True)
+            ops.verify_product(pid)
+            require(read(data/REPORT)==report and detached_return(root)==snapshot,'核对期间任务发生变化。')
+            backup=data/'image_action_history'/uuid.uuid4().hex
+            backup.mkdir(parents=True)
+            write_json(backup/'before.json',dict(prepare=a,previous_return=ret,checkpoint=report))
+            require(read(backup/'before.json')['previous_return']==ret,'备份核对失败。')
+            if slots:slots[0].rename(backup/slots[0].name)
+            if not ptr.exists():write_json(ptr,a)
+            require(read(ptr)==a,'恢复后任务不一致。')
+            clean={k:v for k,v in ret.items() if k not in ('add_slot_click_intent','add_slot_clicked','dialog_hwnd','filename_verified','add_slot_hwnd','add_click_point','add_click_method')}
+            publish(ctx,dict(clean,retry_after_check=True,error=''))
+    if manual and slots:
+        slots[0].rename(slots[0].with_name('checked_'+slots[0].name))
+
+def manual_image_check(root,report,ctx,ops,*,detached=False):
     from image_stage import JobLock,load_job
     from erp_return import checked_paths
     j=ctx['job'];pid=ctx['product_id'];n=ctx['count']
@@ -1866,7 +1936,7 @@ def manual_image_check(root,report,ctx,ops):
         checked_paths(ctx,ret)
         ops.verify_photo_total(pid,n)
         ops.verify_product(pid)
-        require(read(root/'data'/REPORT)==report and load_job(root)['job']==j and read(j/'erp_return'/'return.json')==ret
+        require(read(root/'data'/REPORT)==report and (detached_return(root)[0]==ctx if detached else load_job(root)['job']==j) and read(j/'erp_return'/'return.json')==ret
                 and not (j/'erp_submit.json').exists() and not receipt.is_symlink(),'核对期间商品或断点发生变化。')
         if not receipt.exists():
             write_json(receipt,dict(stage='manual_image_check',status='manual_count_checked',operator_confirmed=True,
