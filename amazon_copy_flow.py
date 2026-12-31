@@ -348,7 +348,7 @@ def run(root=ROOT,run_id=None,*,erp_factory=None,browser_factory=None,public_fet
                 finally:
                     if getattr(browser,'draft_diagnostics',None):update(doubao_draft_diagnostics=browser.draft_diagnostics)
             fixed=getattr(browser,'fixed_chat_id',None)
-            if isinstance(fixed,str):update(fixed_chat_id=fixed)
+            if isinstance(fixed,str):update(fixed_chat_id=fixed,copy_idle_evidence=getattr(browser,'copy_idle_evidence','native'))
         # Publish substage transitions while waiting on the exact editor.
         if hasattr(browser,'verify_doubao_draft'):
             browser.draft_progress=lambda stage:update(draft_step=stage,doubao_draft_diagnostics=browser.draft_diagnostics)

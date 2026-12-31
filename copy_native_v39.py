@@ -896,7 +896,7 @@ class Browser:
             require(self.platform=='豆包','固定豆包模式下文案平台必须选择豆包')
             self.fixed_chat_id=fixed
             self.copy_id=select_existing(self,'copy',fixed,restore=True);self.check_copy(False)
-            require(self.idle(),'固定文案对话仍在生成，请等完成后再发送新商品')
+            require(self.copy_editor_idle(),'固定文案对话仍在生成，请等完成后再发送新商品')
             self.reveal_copy_latest()
             # A text-only UIA composer could still have an old attachment.
             # The same visual empty-draft gate as the image path is necessary.
@@ -1125,7 +1125,7 @@ class Browser:
                 idle=False
                 for attempt in range(4):
                     self.check_copy(True)
-                    if self.idle():idle=True;break
+                    if self.copy_editor_idle():idle=True;break
                     if attempt<3:time.sleep(.5)
                 require(idle,'固定文案对话尚未确认空闲；未粘贴、未发送。')
                 self.reveal_copy_latest()
@@ -1136,7 +1136,7 @@ class Browser:
                 empty_diag={}
                 verify_draft(self.root,self.address(),'',empty_diag,require_reply=True)
                 require(empty_diag.get('verified') is True,'豆包输入框未核实为空；未粘贴。')
-                require(self.idle(),'豆包文案对话状态已变化，未粘贴。')
+                require(self.copy_editor_idle(),'豆包文案对话状态已变化，未粘贴。')
                 proof={'original_mismatch':dict(diag),'empty_editor':empty_diag,'idle_verified':True}
                 checkpoint(empty_draft_recovery=True,doubao_draft_diagnostics={**self.draft_diagnostics,'empty_recovery':proof})
                 try:
@@ -1402,7 +1402,27 @@ class Browser:
             time.sleep(.12)
         raise RuntimeError('回复复制按钮未产生本次可靠文本')
 
-    def idle(self):
+    def copy_editor_idle(self):
+        # Only for pre-paste, never infer reply completion from an empty editor.
+        cid=getattr(self,'fixed_chat_id',None)
+        if not (cid and self.platform=='豆包' and getattr(self,'cfg',{}).get('browser')=='edge'):
+            return self.idle()
+        return self.idle(allow_editor=True)
+
+    def _empty_copy_control(self):
+        from task04_ads import _edge_extension
+        self.check_copy(True)
+        try:
+            values=_edge_extension(self.root,self.h,editor_cid=self.fixed_chat_id)
+        except RuntimeError:
+            return False
+        self.check_copy(True)
+        # An extra ninth field represents an attachment or pending upload.
+        ok=isinstance(values,list) and len(values)==8 and values[7] in ('voice','chat_ready')
+        self.copy_idle_evidence='editor_ready' if ok else 'editor_unconfirmed'
+        return ok
+
+    def idle(self,allow_editor=False):
         self.reply_read_guard()
         if not getattr(self,'chat_id',None):return False
         try:
@@ -1425,11 +1445,13 @@ class Browser:
         import tempfile,numpy as np
         with tempfile.TemporaryDirectory() as td:
             snap=local_screenshot({**self.target,'address_verified':True},Path(td))
-            if snap.get('status')!='saved_local_only':return False
+            if snap.get('status')!='saved_local_only':return self._empty_copy_control() if allow_editor else False
             rgb=np.asarray(Image.open(Path(td)/snap['filename']).convert('RGB'))
         self.check_copy(False)
         ev=inspect_frame(rgb,0,self.root/'generation_templates')
         # The jump-to-latest arrow only means the viewport is scrolled up;
         # it does not mean the model is still generating. Keep the same
         # microphone confidence and explicit stop-icon separation.
+        if ev.get('state')=='generating' or (ev.get('stop_score') or 0)>=.86:return False
+        if allow_editor:return self._empty_copy_control()
         return ev.get('state') in ('idle_unconfirmed','result_below_view') and ev.get('mic_score',0)>=.90 and ev.get('mic_score',0)-ev.get('stop_score',0)>=.10
