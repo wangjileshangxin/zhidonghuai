@@ -238,7 +238,7 @@ class AutoAdapter(PromptAdapter):
         return self.sequence()
     def verify_bitmap(self,payload,seq):
         self.guard();require(self.sequence()==seq,'图片剪贴板已变化。')
-        self.cb.OpenClipboard()
+        self.open_checked_clipboard(seq)
         try:require(bytes(self.cb.GetClipboardData(self.con.CF_DIB))==payload,'剪贴板位图不是本批图片。')
         finally:self.cb.CloseClipboard()
         require(self.sequence()==seq,'图片剪贴板已变化。')

@@ -57,7 +57,7 @@ class PromptAdapter(WindowsAdapter):
         finally:g.DestroyWindow(h)
     def verify_text(self,text,seq):
         self.guard();require(self.sequence()==seq,'提示词剪贴板已变化。')
-        self.cb.OpenClipboard()
+        self.open_checked_clipboard(seq)
         try:require(self.cb.GetClipboardData(self.con.CF_UNICODETEXT)==text,'剪贴板不是当前提示词。')
         finally:self.cb.CloseClipboard()
         require(self.sequence()==seq,'提示词剪贴板已变化。')

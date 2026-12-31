@@ -202,9 +202,25 @@ class WindowsAdapter:
             return self.sequence()
         finally:g.DestroyWindow(h)
     def sequence(self):return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+    def open_checked_clipboard(self,seq):
+        # Caller closes the clipboard in finally. Never retry the paste itself.
+        deadline=time.monotonic()+8
+        while True:
+            self.guard()
+            require(self.sequence()==seq,'等待期间剪贴板已改变，停止粘贴。')
+            try:
+                self.cb.OpenClipboard()
+                return
+            except Exception as exc:
+                code=getattr(exc,'winerror',None) or (exc.args[0] if exc.args else None)
+                if code!=5:
+                    raise
+                if time.monotonic()>=deadline:
+                    raise StageError('剪贴板持续占用8秒，本次核对未通过，未执行此次粘贴。') from exc
+                time.sleep(.1)
     def verify_clipboard(self,paths,seq):
         self.guard();require(self.sequence()==seq,'剪贴板已被其他内容覆盖')
-        cb=self.cb;cb.OpenClipboard()
+        cb=self.cb;self.open_checked_clipboard(seq)
         try:require(matching_paths(cb.GetClipboardData(self.con.CF_HDROP),paths),'剪贴板图片列表不一致')
         finally:cb.CloseClipboard()
         require(self.sequence()==seq,'剪贴板已变化')
