@@ -1,20 +1,25 @@
 // MAIN world. Keep only image associations, never pass response bodies to the extension.
 (()=>{
  if(window.__zyOriginalV1)return;
- const cache=new Map(), aliases=new Map();
+ const cache=new Map();
  const safe=s=>{try{const u=new URL(s);return u.protocol==='https:'&&!u.username&&!u.password&&/(^|\.)(doubao\.com|byteimg\.com|bytedance\.com|volces\.com|ibytedtos\.com|bytedance\.net|doubao\.cn|bytecdn\.cn)$/i.test(u.hostname)?u.href:null}catch{return null}};
- function key(s){try{return new URL(s).pathname.split('~')[0]}catch{return ''}}
+ // Associate exact URLs only within one image record. Never pair by response order.
+ function field(obj){
+   const ori=safe(obj?.image_ori_raw?.url);
+   const raw=safe(obj?.image_raw?.url);
+   return ori?{url:ori,field:'image_ori_raw',rank:2}:raw?{url:raw,field:'image_raw',rank:1}:null;
+ }
  function index(obj){
-  const raw=safe(obj.image_ori_raw?.url)||safe(obj.image_raw?.url);
-  if(!raw)return;
-  for(const [name,v] of Object.entries(obj)){
-   if(!/image|thumb|preview|url|cover/i.test(name))continue;
-   const url=safe(v?.url||v);if(!url)continue;
-   cache.set(url,raw);
-   const k=key(url);
-   if(k.length>12)aliases.set(k,aliases.has(k)&&key(aliases.get(k))!==key(raw)?null:raw);
-  }
-  for(const map of [cache,aliases])while(map.size>500)map.delete(map.keys().next().value);
+   const entry=field(obj);if(!entry)return;
+   for(const [name,v] of Object.entries(obj)){
+     if(!/image|thumb|preview|url|cover/i.test(name))continue;
+     const src=safe(v?.url||v);if(!src)continue;
+     const prev=cache.get(src);
+     if(!prev||prev.rank<entry.rank)cache.set(src,entry);
+     else if(prev.rank===entry.rank&&prev.url!==entry.url)
+       cache.set(src,{rank:entry.rank,conflict:true});
+   }
+   while(cache.size>1000)cache.delete(cache.keys().next().value);
  }
  function walk(o,d=0){
   if(d>18)return;
@@ -46,26 +51,35 @@
    else if(!this.responseType||this.responseType==='text')parse(this.responseText)
   }catch{}},{once:true});return send.apply(this,args)
  };
- function resolve(el){
-  const src=el.currentSrc||el.src,raw=cache.get(src)||aliases.get(key(src));
-  if(raw)return {url:raw,source:'接口原图'};
-  for(let n=el,i=0;n&&i<6;i++,n=n.parentElement){
-   if(n!==el&&n.querySelectorAll('img').length>1)break;
-   for(const k of Object.keys(n).filter(k=>/^__react(Props|Fiber)/.test(k))){
-    const p=n[k]?.memoizedProps||n[k];
-    for(const r of [p?.realImageInfo,p?.image?.realImageInfo,p?.data?.realImageInfo]){
-     const url=safe(r?.image_ori_raw?.url||r?.image_raw?.url||r?.downloadUrl||r?.url||r?.src);
-     if(url&&url!==src)return {url,source:'组件原图'};
-    }
+ function resolve(srcs){
+   const choices=[];
+   for(const src of srcs){
+     const record=cache.get(src);
+     if(record)choices.push({...record,via:'api'});
+     const matches=[...document.images].filter(el=>(el.currentSrc||el.src)===src);
+     if(matches.length!==1)continue;
+     const el=matches[0];
+     for(let n=el,i=0;n&&i<6;i++,n=n.parentElement){
+       if(n!==el&&n.querySelectorAll('img').length>1)break;
+       for(const k of Object.keys(n).filter(k=>/^__react(Props|Fiber)/.test(k))){
+         const p=n[k]?.memoizedProps||n[k];
+         for(const obj of [p?.realImageInfo,p?.image?.realImageInfo,p?.data?.realImageInfo]){
+           const hit=field(obj);if(hit)choices.push({...hit,via:'component'});
+         }
+       }
+     }
    }
-  }
-  return {source:'缩略图'};
+   choices.sort((a,b)=>b.rank-a.rank);
+   const best=choices[0];if(!best)return {method:'missing'};
+   if(choices.some(x=>x.rank===best.rank&&(x.conflict||x.url!==best.url)))return {method:'conflict'};
+   return {url:best.url,method:best.via+'_'+best.field};
  }
- window.__zyOriginalV1=resolve;
+ window.__zyOriginalV1=el=>resolve([el.currentSrc||el.src]);
  window.addEventListener('message',e=>{
-  if(e.source!==window||e.origin!==location.origin||e.data?.type!=='zy:lookup')return;
-  const el=[...document.images].find(i=>(i.currentSrc||i.src)===e.data.src);
-  const result=el?resolve(el):{};
-  window.postMessage({type:'zy:found',id:e.data.id,...result},location.origin)
+   if(e.source!==window||e.origin!==location.origin||e.data?.type!=='zy:lookup')return;
+   const {id,srcs}=e.data;
+   if(!Array.isArray(srcs)||!srcs.length||srcs.length>16)return;
+   const result=resolve(srcs);
+   window.postMessage({type:'zy:found',id,...result},location.origin);
  });
 })();

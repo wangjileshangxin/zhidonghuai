@@ -16,12 +16,13 @@ async function imageTurn(job){
  const full=new Map();
  const mapped=new Map();
  async function lookup(src){
+ const srcs=Array.isArray(src)?src:[src];
  return new Promise(resolve=>{
   const id=crypto.randomUUID();
   function end(url){clearTimeout(t);removeEventListener('message',on);resolve(url)}
-  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id){evidence.method=({"接口原图":"api","组件原图":"component","缩略图":"thumbnail"})[e.data.source]||"unknown";end(e.data.url)}}
+  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id){evidence.method=e.data.method||'missing';if(!/^(api|component)_image_(ori_)?raw$/.test(evidence.method))return end(null);end(e.data.url)}}
   const t=setTimeout(()=>end(null),1800);
-  addEventListener('message',on);window.postMessage({type:'zy:lookup',id,src},location.origin);
+  addEventListener('message',on);window.postMessage({type:'zy:lookup',id,srcs},location.origin);
  });
 
  }
@@ -130,17 +131,8 @@ async function imageTurn(job){
     }
     const sources=new Set(options.map(src));
     let e=options[0];
-    if(sources.size>1){
-      // One rendered card may contain a data placeholder, a preview and a full asset.
-      const unique=[...new Map(options.map(x=>[src(x),x])).values()];
-      const high=unique.filter(x=>/^https:/.test(src(x))&&Math.max(x.naturalWidth,x.naturalHeight)>=1000);
-      const h=high[0];
-      if(high.length===1 && unique.every(x=>x===h||(
-         Math.max(x.naturalWidth,x.naturalHeight)<=512 &&
-         Math.abs(x.naturalWidth*h.naturalHeight/(x.naturalHeight*h.naturalWidth)-1)<0.02))){
-        e=h;full.set(e,src(h));
-      }else layered.add(e);
-    }
+    // The rendered layers are lookup keys only, never download candidates.
+    full.set(e,JSON.stringify([...sources].sort()));
     if([...sources].some(u=>seen.has(u)))return fail('duplicate_source');
     for(const u of sources)seen.add(u);
     result.push(e)
@@ -182,21 +174,15 @@ async function imageTurn(job){
  const result={status:'ok',count:imgs.length,rect:[rect.left,rect.top,rect.right,rect.bottom],vw:innerWidth,vh:innerHeight,dpr:devicePixelRatio};
  if(layered.has(el))return {...result,reason:'ambiguous_layers',card_only:true};
  const selected=full.get(el);
- const raw=selected||await lookup(src);
- if(selected)evidence.method='unique_full_layer';
- if(!raw||!/^https:\/\/([a-z0-9-]+\.)*(doubao\.com|byteimg\.com|bytedance\.com|volces\.com|ibytedtos\.com|bytedance\.net|doubao\.cn|bytecdn\.cn)\//i.test(raw))return {...result,reason:'original_missing'};
+ const raw=await lookup(JSON.parse(selected));
+ if(evidence.method==='conflict')return {status:'original_conflict',reason:'original_conflict'};
+ if(!raw||!/^https:\/\/([a-z0-9-]+\.)*(doubao\.com|byteimg\.com|bytedance\.com|volces\.com|ibytedtos\.com|bytedance\.net|doubao\.cn|bytecdn\.cn)\//i.test(raw))return {status:'original_missing',reason:'original_missing'};
  if(raw){
   try{
    const resp=await fetch(raw,{signal:AbortSignal.timeout(6500),credentials:'same-origin'});
    evidence.http_status=resp.status;evidence.resource_type=/^image\/(png|jpeg|webp)/i.exec(resp.headers.get("content-type")||"")?.[1]||"other";
    if(resp.ok&&/^image\/(jpeg|png|webp)\b/i.test(resp.headers.get('content-type')||'')){
     const blob=await resp.blob();evidence.resource_bytes=blob.size;
-    if(selected){
-      const bitmap=await createImageBitmap(blob);
-      const valid=bitmap.width===el.naturalWidth&&bitmap.height===el.naturalHeight;
-      bitmap.close();
-      if(!valid)return {...result,reason:'dimension_mismatch'};
-     }
      if(blob.size<12582912){
      const uri=await new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(f.result);f.onerror=rej;f.readAsDataURL(blob)});
      if(find()?.[i]!==el||layered.has(el)||full.get(el)!==selected||(el.currentSrc||el.src)!==src)return {status:'changed'};
@@ -210,12 +196,12 @@ async function imageTurn(job){
  if(!result.bytes&&!result.reason)result.reason='resource_unavailable';
  return result;
  }
- const measured=await measure();return {...evidence,...measured};
+ const measured=await measure();if(job.index>=0&&measured.status==='ok'&&!measured.bytes)measured.status=measured.reason||'original_missing';return {...evidence,...measured};
 }
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',layout_reader:'interval-159',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-1510',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};

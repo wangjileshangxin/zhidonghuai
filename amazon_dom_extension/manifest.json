@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "智赢 Amazon 原文采集",
-  "version": "1.5.9",
+  "version": "1.5.10",
   "description": "读取亚马逊原文、豆包草稿和指定批次回复，定位并读取本批图片到本机工作台。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo301EEee6AZaqlOJ4wmDvbquMYDlXvs4NyXk+0pF429UnRz3sg52Y44nJO4Y+9LymUCpopGqRTkMO0t6tA52jEre9B6vsswdFOxA5KSJnf9KUeiVJKtTITb53btKR35vqtOF2w0q5/+FNs/WwBZdNrURvl2GYyp9hN4xYnpsTZqzwYlnXm4eoZ1xu+zcvLl5Dn04cqjd0zm3Q+FRD5iNGMCCG9mXyE1AjBJ3Wi1Rxsd+uI0tu7zSB0Vjx2k7lK4KIyzA9gfVUtgJE32c352zleSs0Mdx6vhc5TqXYkRJfpDZLb3MIk/CrLNxNQY5yoabdtC2xebNOlO8Jlzd27xyKwIDAQAB",
   "permissions": [
