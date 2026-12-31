@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.30'
+VERSION='V1.12.31'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -116,6 +116,11 @@ def _missing_download_marker(report):
             and bool(checks) and checks[-1].get('status') == 'marker_not_loaded')
 
 
+def _review_timeout(g):
+    return (g.get('previous_result_only') is True and g.get('phase')=='previous_timeout'
+            and g.get('status')=='generation_unconfirmed' and not g.get('observations')
+            and [x.get('status') for x in g.get('checks',[])]==['timeout','timeout'])
+
 def _retake_record(j,pid):
     """A prior job remains protected if any of its records subsequently change."""
     import hashlib
@@ -143,7 +148,7 @@ def _retake_record(j,pid):
     else:
         require(g.get('status')=='generation_unconfirmed' and not g.get('current_turn_verified')
                 and (g.get('previous_result_only') or g.get('resume_generation'))
-                and any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or [])),
+                and (_review_timeout(g) or any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or []))),
                 '仅支持已复核但找不到原批号的旧任务。')
     for name in IMAGE_ATTEMPTS[:2]:
         r=read(j/name)
@@ -985,6 +990,9 @@ class NativeOps:
 
     def image(self,pid,progress,*,retake=None,recover_job=None):
         from image_stage import load_job
+        from product_steps import fingerprint
+        current_report=self.root/'data'/'generation_result.json'
+        before=fingerprint(current_report)
         try:
             return self._image(pid,progress,retake=retake,recover_job=recover_job)
         except RuntimeError:
@@ -993,8 +1001,15 @@ class NativeOps:
             candidate = None
             try:
                 ctx = load_job(self.root)
-                report = read(ctx['job']/'visual_download.json')
-                if ctx['product_id'] == pid and _missing_download_marker(report):
+                download = ctx['job']/'visual_download.json'
+                if download.exists():
+                    eligible = _missing_download_marker(read(download))
+                else:
+                    g = read(ctx['job']/'generation.json')
+                    eligible = (fingerprint(current_report)!=before and g == read(current_report)
+                                and g.get('previous_result_only') is True
+                                and (_review_timeout(g) or (g.get('checks') or [{}])[-1].get('status')=='marker_not_loaded'))
+                if ctx['product_id'] == pid and eligible:
                     candidate = retake_candidate(self.root,pid)
             except (OSError, ValueError, RuntimeError, KeyError, TypeError):
                 pass
@@ -1023,12 +1038,13 @@ class NativeOps:
             require(old and (old.get('resume_sent_generation') or old.get('resume_gallery')) and old['job_id']==retake['job_id']
                     and retake_candidate(self.root,pid)==retake,'重取前旧任务已变化。')
             progress(phase='image_recheck',detail='重取前最后一次复核原图号，有结果则不重发')
-            q=read_turn(self.root,prior['fixed_chat_id'],prior['image_turn_token'],prior['count'],background=True,max_wait=12)
-            if q.get('status')=='marker_not_loaded':
-                require((q.get('cid'),q.get('token'),q.get('index'))==(prior['fixed_chat_id'],prior['image_turn_token'],-1),
+            q=read_turn(self.root,prior['fixed_chat_id'],prior['image_turn_token'],prior['count'],background=True,max_wait=56)
+            timed_out=(q.get('status')=='timeout' and _review_timeout(read(prior['job']/'generation.json')))
+            if timed_out or q.get('status')=='marker_not_loaded':
+                require(timed_out or (q.get('cid'),q.get('token'),q.get('index'))==(prior['fixed_chat_id'],prior['image_turn_token'],-1),
                         '原固定页或批号未核实。')
                 self.verify_product(pid)
-                progress(phase='image_archive',detail='旧图片结果仍未找到，重新复制当前商品原图')
+                progress(phase='image_archive',detail='旧批次三次超时，重新复制原图，可能重复生成' if timed_out else '旧图片结果仍未找到，重新复制当前商品原图')
                 old=None
             else:
                 require(q.get('status')=='ok','无法排除旧结果，未重新发图。'+str(q.get('status')))

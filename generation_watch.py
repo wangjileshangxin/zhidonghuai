@@ -410,14 +410,17 @@ def review_fixed(ctx,uid):
         report=root/'data'/REPORT
         for i in range(2):
             write_json(report,out)
-            q=read_turn(root,cid,token,n,background=True,max_wait=12)
-            if q.get('status')=='no_extension_contact':
-                # Keep a read-only listener active across the 30 second alarm.
-                out['checks'].append(dict(status='no_extension_contact',at=now()))
+            for attempt in range(2):
+                q=read_turn(root,cid,token,n,background=True,max_wait=56)
+                state=q.get('status')
+                out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+                if state not in ('timeout','no_extension_contact') or attempt:
+                    break
                 write_json(report,out)
-                q=read_turn(root,cid,token,n,background=True,max_wait=38)
-            state=q.get('status')
-            out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+            if state=='timeout' and [x['status'] for x in out['checks']]==['timeout','timeout']:
+                out.update(status='generation_unconfirmed',phase='previous_timeout',
+                           error='两次读取旧批次超时，尚未确认图片结果。')
+                break
             if state!='ok':
                 if state not in ('marker_not_loaded','no_images','images_loading','unstable_images','duplicate_marker','duplicate_source','reply_boundary','image_after_marker','ambiguous_layers') and not str(state).startswith('image_count_'):
                     raise StageError('旧结果读取失败（'+str(state)+'），请检查配对扩展和唯一的固定修图页。未重发。')
