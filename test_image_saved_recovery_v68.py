@@ -82,7 +82,7 @@ class Recovery(unittest.TestCase):
     def test_batch_never_sends_downloads_or_clicks_again(self):
         old={'resume_saved_verification':True,'job_id':self.job.name,'product_id':self.pid,'count':3}
         result={**self.old,'status':'submission_ui_completed','ui_completion_observed':True,'observed_saved_image_count':6}
-        ops=Mock();ops.root=self.root;ops.step.return_value=result
+        ops=Mock();ops.root=self.root;ops.step.return_value=result;ops._image=NativeOps._image.__get__(ops,NativeOps)
         with patch('batch_workflow.image_history',return_value=old),patch('erp_submit.latest',return_value=result),patch('workflow_integrated.run') as archive:
             self.assertEqual(NativeOps.image(ops,self.pid,Mock()),result)
         archive.assert_not_called()

@@ -288,18 +288,19 @@ class NativeAdapter:
         require(len(sales)==1 and sales[0]['aid']==self.ctx['product_id'],'当前商品编号变化或详情不唯一。')
         sale=sales[0];related=[n for n in nodes if g.IsChild(sale['hwnd'],n['hwnd'])]
         pics=[n for n in related if n['type']=='ZYing.UI.EPic' and n['aid']=='epic' and n['enabled']]
-        if len(pics)!=1:return {'state':'unknown'}
+        if len(pics)!=1:return {'state':'unknown','reason':'photo_panel'}
         epic=pics[0];photos=[n for n in related if n['type']=='ZYing.UI.EImage' and n['enabled'] and g.GetParent(n['hwnd'])==epic['hwnd']]
         photos.sort(key=lambda n:(n['rect'][1],n['rect'][0]))
-        if allow_partial:
-            if not self.ctx['count']<=len(photos)-1<=2*self.ctx['count']:return {'state':'count_pending'}
-        elif len(photos)!=(1 if original_only else 2)*self.ctx['count']+1:return {'state':'count_pending'}
-        if not all(contained(n['rect'],epic['rect']) for n in photos):return {'state':'unknown'}
+        if not photos:return {'state':'count_pending','reason':'no_slots'}
+        if not all(contained(n['rect'],epic['rect']) for n in photos):return {'state':'unknown','reason':'outside_panel'}
         # Exclude the add-image control from the photo count. The contents of
         # the preceding image controls are deliberately not compared.
         plus=classify(self.screen(photos[-1]),self.ref)
-        if plus.get('state')!='placeholder' or plus.get('reference_difference',999)>=4:return {'state':'unknown'}
+        if plus.get('state')!='placeholder' or plus.get('reference_difference',999)>=4:return {'state':'unknown','reason':'plus_unverified'}
         self.guard()
+        n=self.ctx['count'];total=len(photos)-1
+        if not (n<=total<=2*n if allow_partial else total==(1 if original_only else 2)*n):
+            return dict(state='count_pending',reason='count_diff',product_id=self.ctx['product_id'],image_count=total)
         return {'state':'count_candidate','product_id':self.ctx['product_id'],'image_count':len(photos)-1}
     def observe_count(self):
         from task03_capture import RegionObstructed

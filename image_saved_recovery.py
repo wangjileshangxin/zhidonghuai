@@ -128,10 +128,37 @@ def recover_by_count(ctx,adapter_factory,*,sleep=time.sleep):
                 and old.get('submit_intent') is True and old.get('save_clicked') is True,
                 '没有本商品可核对的提交点击记录。')
         ob=adapter_factory(ctx,{})
-        first=ob.sample_count();sleep(.6);second=ob.sample_count()
-        require(first==second and first.get('state')=='count_candidate'
-                and first.get('product_id')==ctx['product_id']
-                and first.get('image_count')==2*ctx['count'],
-                '当前商品图片数量未稳定为原图的两倍。')
-        return publish(ctx,count_only_result(ctx,old,first['image_count'],
+        total=stable_total(ctx,ob,sleep=sleep)
+        require(latest(ctx)==old,'核对期间原提交记录变化，未覆盖。')
+        return publish(ctx,count_only_result(ctx,old,total,
                        recovery_method='read_only_count_only',recovery_at=now()))
+
+def stable_total(ctx,ob,*,sleep=time.sleep,attempts=21):
+    from image_dom import check_batch_abort
+    from erp_submit import ForegroundPending
+    from task03_capture import RegionObstructed
+    from core import write_json
+    pid=ctx['product_id'];target=2*ctx['count'];prev=None;trace=[]
+    path=ctx['root']/'data'/'image_count_probe.json'
+    for attempt in range(attempts):
+        check_batch_abort()
+        try:s=ob.sample_count()
+        except ForegroundPending:s=dict(state='foreground_wait')
+        except RegionObstructed:s=dict(state='obstructed')
+        state=s.get('state');total=s.get('image_count')
+        require(s.get('product_id',pid)==pid,'商品编号变化，未继续。')
+        valid=state=='count_candidate' and type(total) is int and total==target and s.get('product_id')==pid
+        item=dict(state=state,reason=s.get('reason'),image_count=total)
+        trace.append(item)
+        write_json(path,dict(product_id=pid,job_id=ctx['job'].name if ctx.get('job') else None,expected_count=target,observations=trace,samples=len(trace),updated_at=now()))
+        if valid and prev==item:
+            check_batch_abort()
+            return total
+        prev=item if valid else None
+        if attempt+1<attempts:sleep(.6)
+    detail={'photo_panel':'图片区域未定位','outside_panel':'图片未完整显示','plus_unverified':'添加图片占位框未识别','no_slots':'图片槽未加载','loading':'仍在加载','foreground_wait':'智赢不在前台或有弹窗','obstructed':'图片区域被遮挡'}.get(s.get('reason') or state,'图片数量读回不稳定')
+    if type(total) is int and trace[-2:]==[item,item] and total!=target:
+        detail=f'实读 {total} 张，目标 {target} 张。'
+        if ctx['count']<=total<target:detail+=f'请逐张核对，若确认缺图，只补缺少的 {target-total} 张并保存。'
+        else:detail+='请核对原图与新增图片。'
+    raise RuntimeError(f'商品 {pid} '+detail+' 未重复上传或提交。请显示完整图片区域后继续。')
