@@ -47,7 +47,7 @@ def read_turn(root,cid,token,count,index=-1,*,background=False,max_wait=None):
             check_batch_abort()
             if max_wait is not None and time.monotonic()-start>=max_wait:break
             if r.connected and linked is None:linked=time.monotonic()
-            if time.monotonic()>=(linked+18 if linked is not None else start+38):break
+            if time.monotonic()>=(linked+38 if linked is not None else start+38):break
             server.handle_request()
     v=r.result or {'status':'timeout' if r.connected else r.reason}
     if r.parts and v.get('status')=='ok':v['raw']=base64.b64decode(''.join(r.parts),validate=True)

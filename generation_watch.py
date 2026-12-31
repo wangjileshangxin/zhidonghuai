@@ -451,7 +451,7 @@ def review_fixed(ctx,uid):
                 break
             if pending_send and state in ('timeout','no_extension_contact','marker_not_loaded'):
                 out.update(status='generation_unconfirmed',phase='await_fixed_result',
-                           error='已发送，尚未读到本批结果（'+state+'），保留原任务，未重新发送。')
+                           error='上次已执行发送，本轮读取失败（'+state+'），未重发。确认无图且未在生成时，可点左侧“无图 · 重新复制”。')
                 break
             if state=='timeout' and [x['status'] for x in out['checks']]==['timeout','timeout']:
                 out.update(status='generation_unconfirmed',phase='previous_timeout',

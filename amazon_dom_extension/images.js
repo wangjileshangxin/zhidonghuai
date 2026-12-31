@@ -17,7 +17,7 @@ async function imageTurn(job){
  function find(){
   pending=null;diag={};layered=new Set();
   if(!same())return fail('chat_not_visible');
-  const marks=[...document.querySelectorAll('p,span,div,li,code,strong')].filter(e=>!e.closest(excluded)&&e.children.length<16&&e.getClientRects().length&&e.textContent.length<180&&(clean(e.textContent)===marker||(!e.querySelector('img')&&clean(e.innerText||'').endsWith(marker)&&!e.innerText.includes('本批图号'))));
+  const marks=[...document.querySelectorAll('p,span,div,li,code,strong')].filter(e=>e.children.length<16&&e.textContent.length<180&&clean(e.textContent).includes(job.token)&&!e.closest(excluded)&&e.getClientRects().length&&(clean(e.textContent)===marker||(!e.querySelector('img')&&clean(e.innerText||'').endsWith(marker)&&!e.innerText.includes('本批图号'))));
   const leaves=marks.filter(e=>!marks.some(m=>m!==e&&e.contains(m)));
   if(leaves.length!==1)return fail(leaves.length?'duplicate_marker':'marker_not_loaded');
   const m=leaves[0];
@@ -96,6 +96,11 @@ async function imageTurn(job){
  }
  const signature=arr=>arr&&arr.map(e=>e.currentSrc||e.src).join('\n');
  let imgs=find(),previous=signature(imgs);
+ // Avoid background-tab timer throttling. Python already verifies twice.
+ if(job.background&&job.index===-1){
+   if(imgs)return {status:'ok',count:imgs.length};
+   return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason};
+ }
  for(let attempt=0;attempt<24;attempt++){
    if(!job.background&&pending&&same()&&pending.isConnected&&(lastMove!==diag.position||attempt%6===0)){
      lastMove=diag.position;
@@ -148,7 +153,7 @@ async function imageTurn(job){
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',layout_reader:'interval-153',client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-154',client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};

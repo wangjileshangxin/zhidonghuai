@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.36'
+VERSION='V1.12.37'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -132,6 +132,14 @@ def already_retried_empty(root,pid,jid):
     return any(r.get('new_job')==jid and r.get('empty_retry') is True
                for r in (read(p) for p in (root/'data'/'replaced_image_jobs'/pid).glob('*.json')))
 
+def manual_unconfirmed(g):
+    checks=g.get('checks') or []
+    return (g.get('previous_result_only') is True and g.get('pending_send_review') is True
+            and g.get('phase')=='await_fixed_result' and g.get('status')=='generation_unconfirmed'
+            and g.get('current_turn_verified') is False and not g.get('observations')
+            and not g.get('busy_seen') and len(checks)>=2
+            and all(c.get('status') in ('timeout','marker_not_loaded') for c in checks))
+
 def _review_timeout(g):
     return (g.get('previous_result_only') is True and g.get('phase')=='previous_timeout'
             and g.get('status')=='generation_unconfirmed' and not g.get('observations')
@@ -164,7 +172,7 @@ def _retake_record(j,pid):
     else:
         require(g.get('status')=='generation_unconfirmed' and not g.get('current_turn_verified')
                 and (g.get('previous_result_only') or g.get('resume_generation'))
-                and (missing_reply_images(g) or _review_timeout(g) or any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or []))),
+                and (manual_unconfirmed(g) or missing_reply_images(g) or _review_timeout(g) or any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or []))),
                 '仅支持已复核但找不到原批号的旧任务。')
     for name in IMAGE_ATTEMPTS[:2]:
         r=read(j/name)
@@ -172,6 +180,7 @@ def _retake_record(j,pid):
                 and r.get('send_dispatched') is True and r.get('status')=='send_dispatched_unverified'
                 and not any(r.get(k) for k in ('return_authorized','erp_modified','manual_submission_confirmed')),
                 '旧发送记录有冲突，禁止重取。')
+    if manual_unconfirmed(g) and not download.exists():identity['manual_restart']=True
     return dict(**identity,hashes={k:hashlib.sha256((j/k).read_bytes()).hexdigest() for k in names})
 
 def retake_candidate(root,pid):
@@ -1061,6 +1070,7 @@ class NativeOps:
                         eligible=not already_retried_empty(self.root,pid,ctx['job'].name)
                 if ctx['product_id'] == pid and eligible:
                     candidate = retake_candidate(self.root,pid)
+                    if candidate.get('manual_restart'):candidate=None
             except (OSError, ValueError, RuntimeError, KeyError, TypeError):
                 pass
             if candidate is None:
@@ -1092,21 +1102,29 @@ class NativeOps:
             prior=load_job(self.root)
             require(old and (old.get('resume_sent_generation') or old.get('resume_gallery')) and old['job_id']==retake['job_id']
                     and retake_candidate(self.root,pid)==retake,'重取前旧任务已变化。')
-            progress(phase='image_recheck',detail='重取前最后一次复核原图号，有结果则不重发')
-            q=read_turn(self.root,prior['fixed_chat_id'],prior['image_turn_token'],prior['count'],background=True,max_wait=56)
-            timed_out=(q.get('status')=='timeout' and _review_timeout(read(prior['job']/'generation.json')))
-            empty_retry=missing_reply_images(read(prior['job']/'generation.json'))
-            if timed_out or q.get('status')=='marker_not_loaded' or (empty_retry and empty_reply_check(q)):
-                require(timed_out or (q.get('cid'),q.get('token'),q.get('index'))==(prior['fixed_chat_id'],prior['image_turn_token'],-1),
-                        '原固定页或批号未核实。')
-                self.verify_product(pid)
+            if retake.get('manual_restart'):
                 from image_dom import check_batch_abort
                 check_batch_abort()
-                progress(phase='image_archive',detail='旧回复没有可用图片，重新复制当前商品全部原图' if empty_retry else '旧批次三次超时，重新复制原图，可能重复生成' if timed_out else '旧图片结果仍未找到，重新复制当前商品原图')
+                self.verify_product(pid)
+                progress(phase='image_archive',detail='已确认旧批无图，重新复制当前商品原图')
                 old=None
+                empty_retry=True
             else:
-                require(q.get('status')=='ok','无法排除旧结果，未重新发图。'+str(q.get('status')))
-                retake=None
+                progress(phase='image_recheck',detail='重取前最后一次复核原图号，有结果则不重发')
+                q=read_turn(self.root,prior['fixed_chat_id'],prior['image_turn_token'],prior['count'],background=True,max_wait=56)
+                timed_out=(q.get('status')=='timeout' and _review_timeout(read(prior['job']/'generation.json')))
+                empty_retry=missing_reply_images(read(prior['job']/'generation.json'))
+                if timed_out or q.get('status')=='marker_not_loaded' or (empty_retry and empty_reply_check(q)):
+                    require(timed_out or (q.get('cid'),q.get('token'),q.get('index'))==(prior['fixed_chat_id'],prior['image_turn_token'],-1),
+                            '原固定页或批号未核实。')
+                    self.verify_product(pid)
+                    from image_dom import check_batch_abort
+                    check_batch_abort()
+                    progress(phase='image_archive',detail='旧回复没有可用图片，重新复制当前商品全部原图' if empty_retry else '旧批次三次超时，重新复制原图，可能重复生成' if timed_out else '旧图片结果仍未找到，重新复制当前商品原图')
+                    old=None
+                else:
+                    require(q.get('status')=='ok','无法排除旧结果，未重新发图。'+str(q.get('status')))
+                    retake=None
         resume_unsent=bool(old and old.get('resume_unsent_draft'))
         resume_sent=bool(old and old.get('resume_sent_generation'))
         resume_return=bool(old and old.get('resume_downloaded_return'))
@@ -1150,7 +1168,7 @@ class NativeOps:
                     and retake==_retake_record(prior['job'],pid),'重取原图数量减少、批号重复或旧记录改变，未发送。')
             dest=_replaced_path(self.root,pid,prior['job'])
             require(not dest.exists(),'该批已重取，禁止再次重发。')
-            write_json(dest,dict(operator_confirmed=not empty_retry,old=retake,new_job=jid,empty_retry=empty_retry,at=now()))
+            write_json(dest,dict(operator_confirmed=bool(retake.get("manual_restart")) or not empty_retry,old=retake,new_job=jid,empty_retry=empty_retry,at=now()))
             require(image_history(self.root,pid) is None,'发现其他图片任务，未重复发送。')
             progress(detail='已重新取得 %s 张原图，按新图号核对'%n,replaced_job=prior['job'].name)
         if resume:
