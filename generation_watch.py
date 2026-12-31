@@ -408,6 +408,9 @@ def review_fixed(ctx,uid):
                  busy_seen=False,started_at=now(),downloaded_count=0,erp_modified=False,observations=[],
                  current_turn_verified=False,actual_result_count_verified=False,checks=[])
         report=root/'data'/REPORT
+        pending_send=bool(old and (old.get('phase') in ('confirm_dispatch','await_fixed_result') or old.get('pending_send_review')))
+        out['pending_send_review']=pending_send
+        retry_until=time.monotonic()+120
         for i in range(2):
             write_json(report,out)
             for attempt in range(2):
@@ -417,6 +420,17 @@ def review_fixed(ctx,uid):
                 if state not in ('timeout','no_extension_contact') or attempt:
                     break
                 write_json(report,out)
+            while pending_send and state in ('marker_not_loaded','images_loading','no_images','unstable_images') and time.monotonic()<retry_until:
+                require((q.get('cid'),q.get('token'),q.get('index'))==(cid,token,-1),'复核时对话或批号改变。')
+                write_json(report,out)
+                time.sleep(2)
+                q=read_turn(root,cid,token,n,background=True,max_wait=56)
+                state=q.get('status')
+                out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+            if pending_send and state in ('timeout','no_extension_contact','marker_not_loaded'):
+                out.update(status='generation_unconfirmed',phase='await_fixed_result',
+                           error='已发送，尚未读到本批结果（'+state+'），保留原任务，未重新发送。')
+                break
             if state=='timeout' and [x['status'] for x in out['checks']]==['timeout','timeout']:
                 out.update(status='generation_unconfirmed',phase='previous_timeout',
                            error='两次读取旧批次超时，尚未确认图片结果。')
@@ -584,8 +598,8 @@ def run(root,job,uid,observer_factory=None,timeout=1200,clock=time.monotonic,sle
                             out['busy_seen']=True;out['local_busy_carried_to_formal']=True
                 if state=='chat_transition':out['chat_transition_seen']=True
                 if cid and cid==bound and state=='generating':out['busy_seen']=True;out['formal_busy_seen']=True;out['phase']='watch_generation'
-                if fixed and verify_dispatch and not out['busy_seen'] and clock()>=grace_deadline and state not in ('completion_candidate','result_below_view'):
-                    raise StageError('发送后未观察到生成开始或本批完成标记，保留原记录，未重发。')
+                if fixed and verify_dispatch and not out['busy_seen'] and clock()>=grace_deadline:
+                    out['phase']='await_fixed_result'
                 out['observations']=(out['observations']+[{'at':now(),'state':state,**{k:w for k,w in v.items() if k not in ('state','local_transition_from')}}])[-100:]
                 if state=='result_below_view' and bound and cid==bound and (ctx['count']==1 or v.get('scroll_method')=='latest_reply_arrow') and (out['busy_seen'] or resume or (fixed and v.get('scroll_method')=='latest_reply_arrow')):
                     streak=0
@@ -602,7 +616,7 @@ def run(root,job,uid,observer_factory=None,timeout=1200,clock=time.monotonic,sle
                     event.update(result);save()
                     sleep(min(1.1,max(0,deadline-clock())))
                     continue
-                if fixed and state=='idle_unconfirmed' and (out['busy_seen'] or resume):
+                if fixed and state=='idle_unconfirmed' and (out['busy_seen'] or resume) and not verify_dispatch:
                     if fixed_idle_since is None:fixed_idle_since=clock()
                     if clock()-fixed_idle_since>=90:raise StageError('豆包已空闲，但90秒内未核实本轮完成图号和对应结果位置；请检查最新回复，不下载历史图片、不重新发送。')
                 else:fixed_idle_since=None

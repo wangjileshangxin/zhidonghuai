@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.31'
+VERSION='V1.12.32'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -949,6 +949,8 @@ class NativeOps:
                 pid=dict(request.expected)['product_id'];n=dict(request.expected)['count']
                 if '--resume' in request.args or r.get('previous_result_only'):
                     progress(phase='image_recheck',detail='商品 %s · 只查旧批次 %s 张结果，本轮未重新上传或发送'%(pid,n),elapsed=elapsed)
+                elif r.get('phase')=='await_fixed_result':
+                    progress(phase='image_generate',detail='已发送，正在核对本批图号与图片数量，不重复发送',elapsed=elapsed)
                 elif r.get('busy_seen') is True:
                     progress(phase='image_generate',detail='豆包已开始生成 · 已核对 %s/%s 张和提示词全文'%(n,n),elapsed=elapsed)
                 else:
@@ -1006,7 +1008,7 @@ class NativeOps:
                     eligible = _missing_download_marker(read(download))
                 else:
                     g = read(ctx['job']/'generation.json')
-                    eligible = (fingerprint(current_report)!=before and g == read(current_report)
+                    eligible = (not g.get('pending_send_review') and fingerprint(current_report)!=before and g == read(current_report)
                                 and g.get('previous_result_only') is True
                                 and (_review_timeout(g) or (g.get('checks') or [{}])[-1].get('status')=='marker_not_loaded'))
                 if ctx['product_id'] == pid and eligible:

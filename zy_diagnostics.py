@@ -5,7 +5,7 @@ from datetime import datetime
 
 SOURCES=('batch_workflow.py','workflow_console.py','auto_draft.py','zy_diagnostics.py',
          'deferred_images.py','batch_paste.py','attachment_check.py','image_stage.py','next_product.py','clipboard_transfer.py','auto_send.py')
-FLAGS=set("""arrival_pending same_grid target_hash_match paste_dispatched prompt_copied prompt_verified prompt_paste_intent prompt_paste_dispatched
+FLAGS=set("""busy_seen pending_send_review arrival_pending same_grid target_hash_match paste_dispatched prompt_copied prompt_verified prompt_paste_intent prompt_paste_dispatched
     send_intent send_dispatched program_clicked_send generation_submitted generation_submitted_by_program
     remote_submitted erp_modified return_authorized attachment_preview_verified upload_ui_clear empty_layout
     manual_submission_confirmed current_turn_verified retry_parked navigation_intent navigation_verified
@@ -13,7 +13,7 @@ FLAGS=set("""arrival_pending same_grid target_hash_match paste_dispatched prompt
 NUMBERS=set("""index current_index limit count target_count list_total skipped_count completed_count image_count
     clipboard_count expected_attachment_count visible_thumbnail_count preview_count downloaded_count
     observed_saved_image_count loading_thumbnail_count unknown_thumbnail_count verified_file_count""".split())
-CODES=set("""candidate_product_id gate recovered_by run_id version navigation_mode next_product_id job_id image_job_id blocking_job_id stage status phase image copy skip_phase
+CODES=set("""image_extension state candidate_product_id gate recovered_by run_id version navigation_mode next_product_id job_id image_job_id blocking_job_id stage status phase image copy skip_phase
     attachment_source editor_attachment_state isolated_previous_id isolated_previous_reason clipboard_source clipboard_format reason action product_id current_product_id blocking_product_id""".split())
 
 def compact(r):
@@ -33,7 +33,7 @@ def compact(r):
         for key in ('offset_y','edge_top','edge_bottom','edge_left','edge_right'):
             if type(check.get(key)) is int:safe[key]=check[key]
         out['arrival_check']=safe
-    for k in ('products','attachment_observations'):
+    for k in ('products','attachment_observations','observations','checks'):
         if isinstance(r.get(k),list):out[k]=[compact(x) for x in r[k][-20:] if isinstance(x,dict)]
     if r.get('error') or r.get('send_error'):
         error=str(r.get('error') or r.get('send_error'))
@@ -88,7 +88,7 @@ def export(root,target,source=False):
             if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
                 missing.append(name);continue
             payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.31',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
+    summary=dict(version='V1.12.32',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
                  omitted=missing,source_files=list(payload))
     payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:
