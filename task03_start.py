@@ -30,7 +30,12 @@ def pipeline(data, close, detail_run, copy_run, archive_run, log, publish=lambda
     if history: log['previous_reports']=str(history)
     log['phase']='detail'; publish()
     detail_run(); report=json.loads((data/NAMES[0]).read_text(encoding='utf-8-sig'))
-    if not verified(report): raise RuntimeError('本次商品详情尚未通过编号验证')
+    if not verified(report):
+        state=(report.get('wait_checks') or [{}])[-1].get('state','unknown')
+        reason={'awaiting_labelled_id':'未读到详情正文的产品编号','awaiting_matching_tab':'未读到匹配的商品标签页编号',
+                'awaiting_sale_control':'商品详情控件未就绪','detail_obstructed':'商品编号区域被遮挡',
+                'detail_geometry':'商品详情顶部未完整显示','loading':'商品仍在加载','verified':'未取得两次一致的编号'}.get(state,'详情编号未核实')
+        raise RuntimeError(reason+'（'+str(state)+'）。请将智赢详情滚到顶部，露出商品标签和产品编号后继续。')
     log['product_id']=report['product_id']
     log['phase']='copy'; publish()
     copy_run(expected_product_id=report['product_id'])

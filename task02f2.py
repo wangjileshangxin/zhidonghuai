@@ -51,6 +51,21 @@ def current_detail_state(tabs,body,sales,expected=None):
     if target not in ids:return 'awaiting_matching_tab',None
     return 'verified',target
 
+def retry_header(tab,body,tabs,rows,sales,ocr,expected=None):
+    # Only retry missing evidence. Never override conflicting IDs or loading state.
+    state,pid=current_detail_state(tabs,rows,sales,expected)
+    if state not in ('awaiting_labelled_id','awaiting_matching_tab'):return tabs,rows
+    from PIL import ImageOps
+    def enlarged(img):
+        return ImageOps.expand(img.resize((img.width*2,img.height*2)),border=12,fill='white')
+    if not body_ids(rows):
+        rows=ocr(enlarged(body))
+        state,pid=current_detail_state(tabs,rows,sales,expected)
+    if state=='awaiting_matching_tab':
+        other=ocr(enlarged(tab))
+        if current_detail_state(other,rows,sales,expected)[0]=='verified':tabs=other
+    return tabs,rows
+
 def run():
     if os.name!='nt': raise RuntimeError('仅支持 Windows')
     import ctypes
@@ -189,6 +204,7 @@ def run():
             sales=[n for n in nodes if n['type']=='ZYing.Detail.Sale' and n['visible'] and n['enabled']]
             if any(not win32gui.IsChild(p['hwnd'],n['hwnd']) for n in sales):raise RuntimeError('商品详情不在当前详情面板内')
             sale_ids=[n['automation_id'] for n in sales]
+            tabs,rows=retry_header(tab,body,tabs,rows,sale_ids,recognize)
             state,product_id=current_detail_state(tabs,rows,sale_ids)
             all_tabs=tab_ids(tabs)
             report['history'].append({'state':state,'tab_ids':[product_id] if state=='verified' else all_tabs,'all_tab_ids':all_tabs,'body_ids':body_ids(rows),'sale_ids':sale_ids})

@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.57'
+VERSION='V1.12.58'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -36,6 +36,7 @@ def input_progress(r,n):
     }.get(phase,'核对固定修图对话及输入框')
 
 class BatchStopped(RuntimeError):pass
+class PreparationStopped(BatchStopped):pass
 
 def require(ok,msg):
     if not ok:raise BatchStopped(msg)
@@ -1167,6 +1168,9 @@ class NativeOps:
                 pass
         try:
             return self._image(pid,progress,retake=retake,recover_job=recover_job)
+        except PreparationStopped:
+            # Archive may already have changed while the job still belongs to the previous product.
+            raise
         except RuntimeError:
             from image_dom import check_batch_abort
             check_batch_abort()
@@ -1188,7 +1192,7 @@ class NativeOps:
                 if ctx['product_id'] == pid and eligible:
                     candidate = retake_candidate(self.root,pid)
                     if candidate.get('manual_restart'):candidate=None
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            except (StageError, OSError, ValueError, RuntimeError, KeyError, TypeError):
                 pass
             if candidate is None:
                 raise
@@ -1267,7 +1271,8 @@ class NativeOps:
                       'browser':'检查固定修图对话及空白输入框','done':'本地准备完成'}.get(s.get('phase'),'正在准备商品原图')
                 progress(detail=(('本地已备齐 %s 张 · '%n) if n else '')+text)
             r=run(root=self.root,mode='fresh',emit=archive_progress)
-            require(r.get('status')=='local_workflow_complete' and r.get('product_id')==pid,'图片流程核对未通过：'+str(r.get('error','')))
+            if r.get('status')!='local_workflow_complete' or r.get('product_id')!=pid:
+                raise PreparationStopped('商品 '+pid+' 准备停止，未进入发送。'+str(r.get('error') or '归档商品不匹配'))
         c=load_job(self.root);jid=c['job'].name;n=c['count'];uid=uuid.uuid4().hex
         require(c['product_id']==pid and c['platform']=='豆包' and c.get('fixed_chat_id') and 1<=n<=20,'本批图片数量超出1–20、固定图片对话未绑定或商品不符。')
         if repair:

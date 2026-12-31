@@ -225,7 +225,7 @@ def run(expected_product_id=None):
     from adaptive_wait import get_ocr_engine
     from core import read_config, norm, write_json
     from task02b import attr
-    from task02f2 import current_detail_state, tab_ids, body_ids
+    from task02f2 import current_detail_state, tab_ids, body_ids, retry_header
     from task03_capture import checked_grab, detail_header, RegionObstructed
     DATA.mkdir(exist_ok=True)
     for p in DATA.glob('task03abc_*.png'): p.unlink()
@@ -330,7 +330,7 @@ def run(expected_product_id=None):
                 if str(e)=='控件位置或可见状态已变化':raise ImagesPending(str(e)) from e
                 raise
             tab=panel.crop((0,0,panel.width,off)); body=panel.crop((0,off,panel.width,panel.height))
-            tabs,rows=ocr(tab),ocr(body)
+            tabs,rows=retry_header(tab,body,ocr(tab),ocr(body),[n['automation_id'] for n in sales],ocr,expected_product_id)
             state,product_id=current_detail_state(tabs,rows,[n['automation_id'] for n in sales],expected_product_id)
             report['detail_identity']={'state':state,'all_tab_ids':tab_ids(tabs),'body_ids':body_ids(rows),'sale_ids':[n['automation_id'] for n in sales]}
             if state=='id_mismatch':
