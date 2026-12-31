@@ -44,10 +44,16 @@ if __name__=='__main__':
 
 class ExplicitPair:
     def __init__(self,cid,edge):
-        self.cid=cid;self.edge_only=edge;self.selected=None;self.wrong=False
+        self.cid=cid;self.edge_only=edge;self.selected=None;self.wrong=False;self.candidate=None;self.check=None
     def route(self,path,b):
+        if path=='/job' and self.candidate and isinstance(b,dict) and b.get('client_id')==self.candidate and b.get('image_protocol')==1 and b.get('check')==self.check:
+            self.selected=self.candidate
+            return 200,{}
         if path=='/progress' and isinstance(b,dict) and b.get('relink_click') is True and b.get('image_protocol')==1 and ID_RE.fullmatch(str(b.get('client_id',''))):
-            if b.get('cid')==self.cid:self.selected=b['client_id']
+            if b.get('cid')==self.cid:
+                import secrets
+                self.candidate=b['client_id'];self.check=secrets.token_hex(16)
+                return 200,{'relink':True,'check':self.check}
             else:self.wrong=True
             return 200,{'relink':True}
         return 200,{}
@@ -77,17 +83,22 @@ def dialog(root,parent):
     with InstanceLock(root/'data'/'workbench_batch.lock'),HTTPServer(('127.0.0.1',PORT),handler(session,PORT)) as srv:
         srv.timeout=.01
         w=tk.Toplevel(parent);w.title('重新配对修图浏览器');w.transient(parent)
-        label=tk.Label(w,justify='left',padx=20,pady=18,text='打开固定修图页 '+cid+'，点击浏览器工具栏的“智赢 Amazon 原文采集”图标。\n请使用 1.5.2 版工作台扩展。60 秒内有效。')
+        label=tk.Label(w,justify='left',padx=20,pady=18,text='打开固定修图页 '+cid+'，点击浏览器工具栏的“智赢 Amazon 原文采集”图标。\n请使用 1.5.5 版工作台扩展。60 秒内有效。')
         label.pack();tk.Button(w,text='取消',command=w.destroy).pack(pady=8)
         end=time.monotonic()+60
         def poll():
             srv.handle_request()
             if session.selected or time.monotonic()>end:w.destroy();return
-            if session.wrong:label.config(text='点到其他对话了，请切换至修图页 '+cid+' 再点扩展图标。')
+            if session.candidate:label.config(text='正在核对扩展保存的身份与后台连接。若无响应，请确认已加载 1.5.5 版。')
+            elif session.wrong:label.config(text='点到其他对话了，请切换至修图页 '+cid+' 再点扩展图标。')
             w.after(60,poll)
         w.grab_set();w.after(50,poll);parent.wait_window(w)
-        if not session.selected:return
+        if not session.selected:
+            if time.monotonic()>end:messagebox.showwarning('配对未完成','未收到同一扩展的后台确认，原配对未修改。请确认扩展为 1.5.5 并刷新固定修图页。',parent=parent)
+            return
         if extension_pin(root)!=pin or _fixed_image(root/'data')!=cid:raise ValueError('设置已变化，请重试。')
         if messagebox.askyesno('核对浏览器','确认已在目标账号的修图页 '+cid+' 点击工作台扩展？将备份并更新当前浏览器配对，保留商品记录。',parent=parent):
-            replace_pin(pin,old,session.selected)
+            if old is None or json.loads(old.decode('utf-8-sig')).get('client_id')!=session.selected:
+                replace_pin(pin,old,session.selected)
+            if json.loads(pin.read_text(encoding='utf-8-sig')).get('client_id')!=session.selected:raise ValueError('配对保存核对失败')
             messagebox.showinfo('已配对','切回暂停的商品，再点开始 / 继续全流程。',parent=parent)

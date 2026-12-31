@@ -436,7 +436,7 @@ def review_fixed(ctx,uid):
                 q=read_turn(root,cid,token,n,background=True,max_wait=56)
                 state=q.get('status')
                 out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),at=now()))
-                if state not in ('timeout','no_extension_contact') or attempt:
+                if state not in ('timeout','no_extension_contact','different_browser_pairing') or attempt:
                     break
                 write_json(report,out)
             while pending_send and state in ('marker_not_loaded','images_loading','no_images','unstable_images') and time.monotonic()<retry_until:
@@ -447,7 +447,7 @@ def review_fixed(ctx,uid):
                 state=q.get('status')
                 out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),at=now()))
             if state=='different_browser_pairing':
-                out.update(status='generation_unconfirmed',phase='pairing_required',error='扩展身份与保存的配对不一致。请点左侧“重新配对浏览器”，再继续原商品，未重发。')
+                out.update(status='generation_unconfirmed',phase='pairing_required',error='未收到已配对扩展的响应，只检测到其他身份。请在固定修图页点击智赢扩展并用左侧“重新配对浏览器”核对。未重发。')
                 break
             if pending_send and state in ('timeout','no_extension_contact','marker_not_loaded'):
                 out.update(status='generation_unconfirmed',phase='await_fixed_result',

@@ -1,7 +1,7 @@
 from pathlib import Path
 import time,json,secrets,base64
 from http.server import HTTPServer
-from task04_browser import extension_pin
+from task04_browser import extension_pin,edge_selected
 from amazon_dom_bridge import handler,PORT,ID_RE
 from image_stage import require,decode_image,FORMATS
 from batch_paste import now
@@ -14,6 +14,7 @@ def check_batch_abort():
 
 class Reader:
  def __init__(self,root,cid,token,count,index):
+    self.edge_only=edge_selected(root)
     self.client=json.loads(extension_pin(root).read_text(encoding='utf-8-sig'))['client_id']
     require(ID_RE.fullmatch(self.client),'请先配对原扩展')
     self.job=dict(kind='image_turn',job_id=secrets.token_hex(16),url='https://doubao.com/chat/'+cid,cid=cid,token=token,count=count,index=index)
@@ -21,7 +22,8 @@ class Reader:
  def route(self,path,b):
     j=self.job
     if not isinstance(b,dict) or b.get('client_id')!=self.client:
-        if self.reason=="no_extension_contact":self.reason="different_browser_pairing"
+        if path=='/job' and isinstance(b,dict) and b.get('image_protocol')==1 and ID_RE.fullmatch(str(b.get('client_id',''))) and not self.connected and self.reason=="no_extension_contact":
+            self.reason="different_browser_pairing" 
         return 403,{}
     if path=='/job':
         if b.get('image_protocol')!=1:

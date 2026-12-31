@@ -76,7 +76,13 @@ function extractAmazonDOM() {
     field_status:fieldStatus,available_sections:available};
   return {...base,status:available?'extracted':'waiting_any_field',source:{title,bullets,description}};
 }
-async function clientId() {
+// Concurrent first poll and toolbar click must share one storage write.
+let clientPromise;
+function clientId(){
+ if(!clientPromise)clientPromise=loadClient().catch(err=>{clientPromise=null;throw err});
+ return clientPromise;
+}
+async function loadClient() {
   const {amazon_bridge_client:id}=await chrome.storage.local.get('amazon_bridge_client');
   if(typeof id==='string' && /^[a-f0-9]{32}$/.test(id)) return id;
   const next=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -537,7 +543,15 @@ chrome.action.onClicked.addListener(async tab=>{
   if(url && tab.active && url!=='https://doubao.com/chat/'){
     try{
       const result=await post('/progress',{client_id:await clientId(),relink_click:true,image_protocol:1,cid:url.split('/').pop()});
-      if(result.relink)return;
+      if(result.relink){
+        if(result.check){
+          const saved=(await chrome.storage.local.get('amazon_bridge_client')).amazon_bridge_client;
+          if(saved===await clientId()){
+            await post('/job',{client_id:saved,image_protocol:1,check:result.check});
+          }
+        }
+        return;
+      }
     }catch{}
   }
   if(!busy)nextPoll=0;void poll();
