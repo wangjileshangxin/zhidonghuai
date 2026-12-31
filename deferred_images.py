@@ -102,7 +102,7 @@ def prepare(ops,pid,progress,history,protect):
         restore(root)
         ops.verify_product(pid)
 
-def result_observer(factory,ctx,original,allow,out):
+def result_observer(factory,ctx,original,allow,out,*, cross_browser=False):
     """Rebind only a dispatched result, never a draft or a send operation."""
     from image_stage import StageError,require
     try:return factory(ctx['root'],expected=original)
@@ -117,9 +117,10 @@ def result_observer(factory,ctx,original,allow,out):
     root=ctx['root'];cid=ctx['fixed_chat_id'];token=ctx['image_turn_token'];n=ctx['count']
     require(cid==role_id(root,'image') and token,'固定修图对话不匹配，未切换。')
     cfg=load_browser(root);current=role_selector(root,cfg,'image')(cfg)
-    require(ntpath.normcase(current['browser_exe'])==ntpath.normcase(original['browser_exe']),'浏览器路径变化，请打开原来的浏览器环境。')
+    if not cross_browser:
+        require(ntpath.normcase(current['browser_exe'])==ntpath.normcase(original['browser_exe']),'浏览器路径变化，请打开原来的浏览器环境。')
     ob=factory(root,expected=current)
-    msg='浏览器已重启，请在原环境选中固定修图页 '+cid+'，显示本批完成 '+token+' 的 '+str(n)+' 张图片后继续，无需重发。'
+    msg='请在当前选定的浏览器中打开固定修图页 '+cid+'，显示本批完成 '+token+' 的 '+str(n)+' 张图片后继续，无需重发。'
     if address_state(ob.address())!=('chat',cid):
         from copy_native_v39 import Browser
         from fixed_dialogs import select_existing
@@ -144,4 +145,5 @@ def result_observer(factory,ctx,original,allow,out):
     require(q.get('status')=='ok' and (q.get('cid'),q.get('token'),q.get('count'),q.get('index'))==(cid,token,n,-1),msg+' 插件返回 '+str(q.get('status')))
     require(address_state(ob.address())==('chat',cid),msg)
     out['result_browser_reverified']=True
+    out['result_browser_changed'] = ntpath.normcase(current['browser_exe']) != ntpath.normcase(original['browser_exe'])
     return ob

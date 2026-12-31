@@ -174,7 +174,7 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
             require(not any(v[0].suffix.lower() in TEMP_EXT for v in before.values()),'下载目录仍有未完成文件，暂停下载。')
             from deferred_images import result_observer
             def activate():
-                ob=result_observer(observer_factory,ctx,resume_target(ctx,a),fixed and not manual,out)
+                ob=result_observer(observer_factory,ctx,resume_target(ctx,a),fixed and not manual,out, cross_browser=True)
                 if fixed:
                     ob.image_turn_token=token;ob.fixed_count=ctx['count']
                     if prev and not manual and address_state(ob.address())!=('chat',bound):

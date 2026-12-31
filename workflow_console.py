@@ -56,7 +56,7 @@ class App:
         scale=min(float(root.tk.call('tk','scaling')),max(1.33,min((sw-30)/940,(sh-80)/700)*1.36))
         if scale<float(root.tk.call('tk','scaling')):root.tk.call('tk','scaling',scale)
         ratio=max(1,scale/1.45)
-        root.title('智赢跨境 · 自动化工作台 V1.12.27')
+        root.title('智赢跨境 · 自动化工作台 V1.12.28')
         root.geometry(f'{min(sw-20,round(1080*ratio))}x{min(sh-72,round(770*ratio))}')
         root.minsize(min(sw-20,round(940*ratio)),min(sh-72,round(700*ratio)))
         root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
@@ -66,7 +66,7 @@ class App:
         style.configure('Action.TButton',background='white',foreground='#183c57',padding=(10,6))
         top=tk.Frame(root,bg='#16354d',padx=20,pady=10);top.pack(fill='x')
         tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
-        tk.Label(top,text='图片与文案连续处理    V1.12.27',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
+        tk.Label(top,text='图片与文案连续处理    V1.12.28',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -597,15 +597,19 @@ class App:
         for row in r.get('products',[]):
             im={'completed':'完成','reused':'旧状态已核实','pending':'待处理'}.get(row.get('image'),'待处理')
             co={'completed':'完成','reused':'旧状态已核实','pending_review':'提交待复核','preserved':'保留已有文案','pending':'待处理'}.get(row.get('copy'),'待处理')
-            self.tree.insert('','end',values=(str(row.get('index'))+' · '+str(row.get('product_id')),('跳过 · '+str(row.get('skip_reason','')) if row.get('status')=='skipped' else f'图片：{im} | 文案：{co}')),tags=('done' if row.get('status')=='completed' else 'stop' if row.get('status')=='stopped' else 'todo',))
-        if r.get('phase') in ('image_recheck','image_confirm','image_send','image_generate','image_download'):
-            proof=r.get('input_proof') or {}
-            if r['phase']=='image_recheck':
-                self.tree.insert('','end',values=('旧任务 · 本轮没有重新发图','仅按原图号核对，未核实时按本轮设置处理'))
-            elif proof.get('full_text_matched'):
-                self.tree.insert('','end',values=('本次发送前核对','已复制 %s 张 · 豆包显示 %s 张 · 修图提示词全文一致'%(proof['clipboard_count'],proof['send_count'])))
-        if self.blocked_report:detail='旧任务待处理，操作见上方提示'
-        self.tree.insert('','end',values=(phase,detail or str(r.get('status','running'))),tags=('stop' if r.get('status')=='stopped' else 'todo',))
+            if row.get('status') == 'skipped':
+                if row.get('image') == 'pending' and str(row.get('skip_phase', '')).startswith('image'):
+                    im = '跳过'
+                if row.get('skip_phase') == 'copy' and co == '待处理':
+                    co = '跳过'
+            if row.get('product_id') == pid and r.get('status') == 'stopped':
+                if str(r.get('phase', '')).startswith('image') and im == '待处理':
+                    im = '暂停'
+                elif r.get('phase') == 'copy' and co == '待处理':
+                    co = '暂停'
+            tag = {'completed': 'done', 'stopped': 'stop'}.get(row.get('status'), 'todo')
+            label = f"{row.get('index')} · {row.get('product_id')}"
+            self.tree.insert('', 'end', values=(label, f'图片：{im} | 文案：{co}'), tags=(tag,))
         self.tree.yview_moveto(1)
     def start_source_only(self):
         if self.busy:return
@@ -945,7 +949,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.27')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.28')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -1002,7 +1006,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.27','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.28','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -1140,7 +1144,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.27','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.28','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):
