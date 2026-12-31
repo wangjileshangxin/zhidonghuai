@@ -24,7 +24,7 @@ def compact(r):
         if k in CODES and isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,75}',v):out[k]=v
     check=r.get('arrival_check')
     if isinstance(check,dict):
-        safe={k:check[k] for k in ('same_grid','target_hash_match','slot_verified','reference_available','partial_marker','prior_match','target_match') if type(check.get(k)) is bool}
+        safe={k:check[k] for k in ('same_grid','target_hash_match','slot_verified','reference_available','partial_marker','prior_match','target_match','refit') if type(check.get(k)) is bool}
         for name,pattern in [('candidate_product_id',r'[0-9]{9}'),('gate',r'[a-z_]{1,32}'),('slot_mode',r'[a-z_]{1,24}'),('reason',r'[a-z_]{1,32}')]:
             if isinstance(check.get(name),str) and re.fullmatch(pattern,check[name]):safe[name]=check[name]
         for key in ('observed','effective'):
@@ -88,7 +88,7 @@ def export(root,target,source=False):
             if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
                 missing.append(name);continue
             payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.26',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
+    summary=dict(version='V1.12.27',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
                  omitted=missing,source_files=list(payload))
     payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:

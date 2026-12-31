@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.26'
+VERSION='V1.12.27'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -1304,7 +1304,7 @@ def _list_reconciliation_needed(result,limit):
     if result.get('resume_navigation_intent') and result.get('resume_navigation_verified') is not True:return False
     return all(not row.get('navigation_intent') or row.get('navigation_verified') is True for row in result.get('products') or [])
 
-def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_rescan=0,manual_pid=None):
+def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_rescan=0,manual_pid=None,pause_images=False):
     root=Path(root)
     require(isinstance(uid,str) and re.fullmatch(r'[a-f0-9]{32}',uid),'批次编号无效。')
     require(type(limit) is int and limit>=0,'数量必须为全部（0）或正整数。')
@@ -1591,6 +1591,8 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 saved=read(review_path)
                 if saved.get('product_id')==pid and saved.get('reason')=='submit_dispatched_unverified' and saved.get('copy_run_id'):
                     ops.verify_product(pid)
+                    if pause_images:
+                        raise RuntimeError('商品 '+pid+' 文案已提交待复核，尚未核实图片。请先核对文案回执，未切换商品。')
                     row.update(status='skipped',copy='pending_review',copy_review=saved,skip_reason='文案已提交待复核，保留原记录',skip_phase='copy')
                     update(detail='保留待复核商品 '+pid+'，继续下一件')
                     if index+1==target:
@@ -1628,6 +1630,8 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 row['status']='completed';update(completed_count=index+1)
             except Exception as exc:
                 if stop():raise
+                if pause_images and row.get('image')=='pending':
+                    raise RuntimeError('商品 '+pid+' 图片未核实，已暂停，未自动跳过。'+str(exc)) from exc
                 reason=_skip_reason(root,pid,out['phase'],exc)
                 if not reason and out['phase']=='copy':
                     reason=source_problem(root,pid,out.get('copy_run_id'))
@@ -1659,7 +1663,7 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
     finally:update(finished_at=now())
     return out
 
-def run_batch(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None):
+def run_batch(root,uid,limit,*,pause_images=False,ops=None,stop=None,emit=lambda r:None):
     """Rescan a changed all-products list, preserving per-product history.
 
     Never repeat an uncertain navigation click. A bounded rescan starts from
@@ -1668,7 +1672,7 @@ def run_batch(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None):
     from core import write_json
     root=Path(root);stop=stop or (lambda:(root/'data'/'batch_stop_requests'/(uid+'.request')).exists())
     for attempt in range(4):
-        result=_run_batch_once(root,uid,limit,ops=ops,stop=stop,emit=emit,_rescan=attempt)
+        result=_run_batch_once(root,uid,limit,ops=ops,stop=stop,emit=emit,_rescan=attempt,pause_images=pause_images)
         if not _list_reconciliation_needed(result,limit) or stop():return result
         if attempt==3:
             result['error']='商品列表持续变化，已停止自动重扫；请等待列表稳定后再启动。'
@@ -1730,6 +1734,7 @@ def main():
         try:ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:pass
     p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);p.add_argument('--detail')
+    p.add_argument('--pause-images',action='store_true')
     p.add_argument('--blocker',choices=('park','recover','unsent'));p.add_argument('--parent');a=p.parse_args()
     try:
         with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
@@ -1738,7 +1743,7 @@ def main():
                 action=handle_blocker(ROOT,a.run_id,a.blocker,a.parent,a.limit)
                 if action['status']!='completed':return 2
                 if a.blocker=='recover':return 0
-            r=_run_batch_once(ROOT,a.run_id,1,manual_pid=a.detail) if a.detail else run_batch(ROOT,a.run_id,a.limit)
+            r=_run_batch_once(ROOT,a.run_id,1,manual_pid=a.detail) if a.detail else run_batch(ROOT,a.run_id,a.limit,pause_images=a.pause_images)
         return 0 if r['status'] in ('completed','visible_boundary','operator_stopped') else 2
     except Exception as e:
         print(str(e),file=sys.stderr);return 2

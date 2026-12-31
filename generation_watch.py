@@ -411,6 +411,11 @@ def review_fixed(ctx,uid):
         for i in range(2):
             write_json(report,out)
             q=read_turn(root,cid,token,n,background=True,max_wait=12)
+            if q.get('status')=='no_extension_contact':
+                # Keep a read-only listener active across the 30 second alarm.
+                out['checks'].append(dict(status='no_extension_contact',at=now()))
+                write_json(report,out)
+                q=read_turn(root,cid,token,n,background=True,max_wait=38)
             state=q.get('status')
             out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
             if state!='ok':

@@ -386,6 +386,17 @@ def _registered_pair(plan,before,frame,marker,check,detail):
         check['reason']='target_photo'
         target_ok=_slot_matches(before,frame,t,dy,marker)
         check['target_match']=target_ok
+        # The last card may shrink vertically to make room for its title.
+        # Validate the painted rectangle, never infer the next click from it.
+        if (not target_ok and prior_ok and not dy and bottom<20 and top>=85
+                and abs(marker.x-t.x)<=2 and abs(marker.y-t.y)<=2 and abs(marker.w-t.w)<=2
+                and .80*t.h<=marker.h<=t.h-6 and min(_edge_support(frame,marker))>=90):
+            live=frame.crop(marker.box)
+            score=_photo_score(before.crop(t.box),live)
+            if score<=.045 and not any(c!=t and _photo_score(before.crop(c.box),live)<score+.05 for c in old):
+                slot=marker
+                target_ok=True
+                check.update(target_match=True,refit=True)
         mode='pair'
         if not (target_ok and prior_ok):
             # A redrawn banner or a new fit mode may change the outer image.
