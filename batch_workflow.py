@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.59'
+VERSION='V1.12.60'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -827,7 +827,7 @@ def _restore_parked(ops,pid,progress):
 def _held(root,pid):
     return any((Path(root)/'data'/'skipped_products'/pid).glob('task04a_*.json'))
 
-def _copy_review(ops,pid,uid):
+def _copy_review(ops,pid,uid,*,live=None):
     """Read only. A lost receipt never authorizes another submit."""
     from amazon_content import canonical
     from copy_task_router import route
@@ -858,6 +858,7 @@ def _copy_review(ops,pid,uid):
     a=sample();time.sleep(.35);b=sample()
     if a!=b or read(p)!=r:return None
     ops.verify_product(pid)
+    if live is not None:live.update(b)
     return dict(product_id=pid,copy_run_id=rid,fields_present=sum(bool(v) for v in b.values()),
                 matched_fields=sum(b[k]==plain(expected[k]) for k in keys),
                 copy_server_save_verified=False,reason='submit_dispatched_unverified',checked_at=now())
@@ -1858,19 +1859,11 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 expected=navigate(row,plan)
                 continue
             review_path=root/'data'/'copy_review_queue'/(pid+'.json')
-            if review_path.is_file() and restore_image is False:
-                saved=read(review_path)
-                if saved.get('product_id')==pid and saved.get('reason')=='submit_dispatched_unverified' and saved.get('copy_run_id'):
-                    ops.verify_product(pid)
-                    if pause_images:
-                        raise RuntimeError('商品 '+pid+' 文案已提交待复核，尚未核实图片。请先核对文案回执，未切换商品。')
-                    row.update(status='skipped',copy='pending_review',copy_review=saved,skip_reason='文案已提交待复核，保留原记录',skip_phase='copy')
-                    update(detail='保留待复核商品 '+pid+'，继续下一件')
-                    if index+1==target:
-                        update(status='completed',phase='complete');break
-                    if stop():update(status='operator_stopped',phase='complete');break
-                    expected=navigate(row,plan)
-                    continue
+            # A queued copy receipt never decides whether the image is complete.
+            queued=read(review_path) if review_path.is_file() else None
+            if queued is not None:
+                require(queued.get('product_id')==pid and queued.get('reason')=='submit_dispatched_unverified'
+                        and re.fullmatch('[0-9a-f]{32}',str(queued.get('copy_run_id'))),'文案复核记录不匹配，未操作。')
             reason=None
             if _held(root,pid):
                 row['retry_parked']=True
@@ -1889,7 +1882,34 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
                 row.update(image='reused' if im.get('reused_saved_image') else 'completed',image_job_id=im['job_id'],image_count=im['count'])
                 if count_only:row.update(image_verification='count_only',image_content_verified=False,image_server_save_verified=False)
                 update(job_id=im['job_id'],image_count=im['count'])
-                co=ops.copy(pid,progress);require(confirmed_copy(co,pid),'文案五框保存未核实。')
+                if queued is not None:
+                    rid=queued['copy_run_id']
+                    progress(phase='copy',copy_run_id=rid,detail='只读核对已有文案，不重复提交')
+                    ops.verify_product(pid)
+                    live={}
+                    try:
+                        check=_copy_review(ops,pid,rid,live=live) if (root/'data'/'copy_history'/rid/'report.json').is_file() else None
+                    except (ValueError,OSError,KeyError,TypeError):
+                        check=None
+                    checkpoint()
+                    ops.verify_product(pid)
+                    require(read(review_path)==queued,'复核期间任务发生变化，未切换商品。')
+                    if not check or check['fields_present']!=5 or check['matched_fields']!=5:
+                        row.update(status='skipped',copy='pending_review',copy_review=check or queued,
+                                   copy_run_id=rid,skip_phase='copy',skip_reason='图片已核实，文案未全部匹配，保留原记录，未重复提交')
+                        update(detail=row['skip_reason'])
+                        if index+1==target:
+                            update(status='completed',phase='complete');break
+                        expected=navigate(row,plan)
+                        continue
+                    co=dict(stage='amazon_copy',status='preserved_existing_fields',product_id=pid,
+                            existing_fields=live,user_policy_preserve_filled=True,live_readbacks=2,
+                            write_started=False,submit_intent=False,marketplace_publish=False,
+                            backend_receipt_verified=False,reused_existing_copy=True,prior_submit_run_id=rid,
+                            reopen_evidence=dict(method='queued_fields_matched',read_only=True))
+                else:
+                    co=ops.copy(pid,progress)
+                require(confirmed_copy(co,pid),'文案五框保存未核实。')
                 row.update(copy='preserved' if co.get('reused_existing_copy') else 'reused' if co.get('reused_saved_copy') else 'completed',copy_run_id=co.get('run_id') or co.get('prior_submit_run_id'))
                 if co.get('reopen_evidence'):
                     row['copy_verification']=co['reopen_evidence'].get('method')

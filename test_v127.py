@@ -63,5 +63,33 @@ class Regression(unittest.TestCase):
         root=Path(t);ops=b.FakeOps(root)
         b.write_json(root/'data'/'copy_review_queue'/(b.PIDS[0]+'.json'),dict(product_id=b.PIDS[0],reason='submit_dispatched_unverified',copy_run_id=b.UID))
         r=b.run_batch(root,b.UID,0,ops=ops,pause_images=True)
-        self.assertIn('文案已提交待复核',r['error'])
-        self.assertEqual(ops.idx,0)
+        self.assertEqual(r['status'],'completed',r.get('error'))
+        self.assertEqual(r['products'][0]['copy'],'pending_review')
+        self.assertIn(('image',b.PIDS[0]),ops.log)
+        self.assertNotIn(('copy',b.PIDS[0]),ops.log)
+        self.assertEqual(ops.idx,2)
+
+ def test_queue_live(self):
+    for change in ('same','changed','image_fail'):
+        with self.subTest(change=change),tempfile.TemporaryDirectory() as t:
+            root=Path(t);ops=b.FakeOps(root);pid=b.PIDS[0]
+            url='https://www.amazon.com/dp/B012345678'
+            data=root/'data'
+            b.write_json(data/'copy_review_queue'/(pid+'.json'),dict(product_id=pid,reason='submit_dispatched_unverified',copy_run_id=b.UID))
+            report=b.co(pid,run_id=b.UID,amazon_url=url,write_started=True)
+            fields=report['expected_fields']
+            report.update(status='submit_dispatched_unverified',ui_completion_observed=False,written_fields=list(fields))
+            b.write_json(data/'copy_history'/b.UID/'report.json',report)
+            erp=Mock();erp.source.return_value=url;erp.inspect_all.return_value=dict(fields)
+            ops.erp=Mock(return_value=erp)
+            if change=='changed':erp.inspect_all.return_value['txtTitle']='different'
+            if change=='image_fail':ops.image_change['status']='failed'
+            r=b.run_batch(root,b.UID,1,ops=ops,pause_images=True)
+            self.assertNotIn(('copy',pid),ops.log)
+            if change=='image_fail':
+                self.assertEqual(r['status'],'stopped')
+                erp.inspect_all.assert_not_called()
+            else:
+                self.assertEqual(r['status'],'completed',r.get('error'))
+                self.assertEqual(r['products'][0]['copy'],'preserved' if change=='same' else 'pending_review')
+                self.assertEqual(erp.inspect_all.call_count,2)
