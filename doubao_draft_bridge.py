@@ -65,6 +65,39 @@ def diff_kind(ch):
     if ch in '*_#•-+':return 'marker'
     return unicodedata.category(ch)
 
+def minor_copy_difference(expected,observed):
+    """Permit small presentation edits only in the body of a bound copy job."""
+    import unicodedata
+    a,b=map(normalized,(expected,observed))
+    key=re.search(r'文案结束：(\d{9} [a-f0-9]{32})$',a)
+    if not key:return False
+    boundary='文案开始：'+key[1]
+    if any(x.count('文案开始：')!=1 or x.count('文案结束：')!=1 or boundary not in x for x in (a,b)):return False
+    left,tail=a.split(boundary);right,other=b.split(boundary)
+    if tail!=other:return False
+    budget=min(24,max(2,len(left)//100))
+    if abs(len(left)-len(right))>budget:return False
+    def presentation(t):
+        t=unicodedata.normalize('NFC',t)
+        # Markdown may consume both stars in "1*Fuel ... 1* gasket".
+        # Never remove a dimension separator between numbers or model punctuation.
+        t=re.sub(r'(?<![\w./-])(\d{1,3})\s*\\?[*×]\s*(?=[A-Za-z]{2})',r'\1',t)
+        t=re.sub(r'(?<![\w./-])(\d{1,3}) +(?=[A-Za-z]{2})',r'\1',t)
+        t=re.sub(r'(?<!\w)\\?\*{1,2}(?=[A-Za-z\u4e00-\u9fff])|(?<=[A-Za-z\u4e00-\u9fff])\\?\*{1,2}(?!\w)','',t)
+        t=t.translate(str.maketrans('，。；：！？',',.;:!?'))
+        return normalized(re.sub(r'\s*([,;:!?])\s*',r'\1',t))
+    if presentation(left)!=presentation(right):return False
+    # Bounded edit distance avoids accepting widespread changes.
+    prev={i:i for i in range(min(len(right),budget)+1)}
+    for i,ch in enumerate(left,1):
+        row={}
+        for j in range(max(0,i-budget),min(len(right),i+budget)+1):
+            row[j]=min(prev.get(j,budget)+1,row.get(j-1,budget)+1,
+                       prev.get(j-1,budget+1)+(j==0 or ch!=right[j-1]))
+        if min(row.values())>budget:return False
+        prev=row
+    return prev.get(len(right),budget+1)<=budget
+
 class CopyProbe(dict):
     # Attribute is transient, never serialized into the diagnostic report.
     observed=None
@@ -144,6 +177,10 @@ class DraftSession:
                 and '文案开始：' in self.raw_expected and '文案结束：' in self.raw_expected
                 and normalized(copy_plain(self.raw_expected))==normalized(copy_plain(value))):
             self.diag.update(copy_format_verified=True)
+            actual=self.expected
+        if (actual!=self.expected and isinstance(self.diag,CopyProbe)
+                and not getattr(self,'image_only',False) and minor_copy_difference(self.raw_expected,value)):
+            self.diag.update(minor_format_accepted=True)
             actual=self.expected
         if actual!=self.expected and getattr(self,'image_only',False):
             if image_equivalent(self.expected,actual):
