@@ -92,7 +92,21 @@ function extractAmazonDOM() {
   const asin=/\/(?:dp|gp\/product)\/([a-z0-9]{10})/i.exec(location.href)?.[1];
   const mismatch=[...document.querySelectorAll('input#ASIN')].some(e=>e.value&&asin&&e.value.toUpperCase()!==asin.toUpperCase());
   if(mismatch||values.size>1)return {...base,status:'waiting_any_field'};
+  // Only labelled model fields, never options, recommendations or compatibility lists.
+  const models=new Set();
+  const recordModel=(label,value)=>{
+    const k=clean(label).replace(/[\u200e\u200f:：]/g,'').trim();
+    const v=clean(value).replace(/[\u200e\u200f]/g,'').trim();
+    if(/^(?:item model number|model number|model name|model|型号|商品型号|型番|modellnummer|numéro du modèle)$/i.test(k)&&v&&v.length<=80)models.add(v);
+  };
+  for(const row of document.querySelectorAll('#productOverview_feature_div tr,#productOverview tr,#productDetails_techSpec_section_1 tr,#productDetails_detailBullets_sections1 tr')){
+    if(visible(row)&&row.cells.length===2)recordModel(row.cells[0].innerText,row.cells[1].innerText);
+  }
+  for(const label of document.querySelectorAll('#detailBullets_feature_div li .a-text-bold')){
+    if(visible(label)&&visible(label.nextElementSibling))recordModel(label.innerText,label.nextElementSibling.innerText);
+  }
   const variant=values.size?{selected_color:[...values][0]}:{};
+  if(models.size===1)variant.item_model=[...models][0];
   return {...base,status:available?'extracted':'waiting_any_field',source:{title,bullets,description,...variant}};
 }
 // Concurrent first poll and toolbar click must share one storage write.

@@ -45,7 +45,7 @@ class Tree(HTMLParser):
 
 def clean(text):return re.sub(r'\s+',' ',str(text or '')).strip()
 
-def check_content(title,bullets,description,*,allow_partial=False,selected_color=None):
+def check_content(title,bullets,description,*,allow_partial=False,selected_color=None,item_model=None):
     title=clean(title)
     if (title or not allow_partial) and (len(title)<5 or len(title)>1500 or not re.search(r'[A-Za-z]',title)):raise ValueError('没有明确的亚马逊商品标题')
     if re.search(r'robot check|captcha|sign.in|sorry, something went wrong|page not found',title,re.I):raise ValueError('亚马逊页面要求验证或不可访问')
@@ -60,7 +60,10 @@ def check_content(title,bullets,description,*,allow_partial=False,selected_color
     if len(description)>30000:raise ValueError('产品描述范围过大，停止提取')
     if not (title or normalized or description):raise ValueError('三个目标区域均未取得有效原文，不能生成文案')
     extra={}
-    if selected_color is not None:
+    if item_model is not None and clean(item_model):
+        if not isinstance(item_model,str) or len(clean(item_model))>80:raise ValueError('商品型号格式异常')
+        extra['item_model']=clean(item_model)
+    if selected_color is not None and clean(selected_color):
         if not isinstance(selected_color,str) or not 0<len(clean(selected_color))<=80:raise ValueError('选中颜色格式异常')
         extra['selected_color']=clean(selected_color)
     return {**extra,'title':title,'bullets':normalized,'description':description,'missing_sections':[k for k,v in [('title',title),('bullets',normalized),('description',description)] if not v]}

@@ -13,18 +13,39 @@ def source_blocks(source):
     """No JSON, metadata, markup or artificial missing-value placeholders."""
     return '标题：\n'+source['title']+'\n\n五点描述：\n'+'\n'.join(source['bullets'])+'\n\n产品描述：\n'+source['description']
 
-def variant_hint(source,url):
-    value=source.get('selected_color','')
+def model_code(value,url):
+    value=(value or '').strip()
     if not value or value.upper()==canonical(url).split('/')[-1].upper():return ''
     # Only compact part numbers. Exclude common colour, pack and measurement codes.
     if not re.fullmatch(r'(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9._+/-]{2,39}',value):return ''
     if re.fullmatch(r'(?:black|white|blue|red|green|pink|yellow|grey|gray|gold|silver|color|style|size|option|type)[-_]?\d+|\d+(?:\.\d+)?[- ]?(?:pack|pcs?|pieces?|sets?|mm|cm|m|in|inch|ft|oz|ml|kg|g|v|w|a|xl|x|pin)|\d+(?:x\d+)+(?:mm|cm|in)?|B0[A-Z0-9]{8}',value,re.I):return ''
+    if re.fullmatch(r'(?:DIP|SOP|SOIC|QFP|TSSOP|SMD|TO|QFN|PACK|PCS|USB|IP|AC|DC|Rev)[-_.]?\d+(?:\.\d+)?|\d+(?:\.\d+)?(?:MHz|GHz|Hz|mA|mAh|Ah|VDC|VAC|GB|TB|Watt|AWG|LED|LEDs|ft|pcs/lot)',value,re.I):return ''
+    if '/' in value:return ''
+    return value
+
+def variant_hint(source,url):
+    value=model_code(source.get('selected_color'),url)
+    if not value:
+        found={}
+        title=source.get('title','')
+        for m in re.finditer(r'[(（\[]([^()（）\[\]]{1,80})[)）\]]',title):
+            if re.search(r'(?:\bfor|compatible with|fits|适用|兼容)\s*$',title[:m.start()],re.I):continue
+            code=model_code(re.sub(r'^(?:model(?: number)?|型号)\s*[:：#]?\s*','',m[1].strip(),flags=re.I),url)
+            if code:found[code.upper()]=code
+        model=model_code(source.get('item_model'),url)
+        if model and (not found or model.upper() in found):
+            key='商品参数';value=model
+        elif not model and len(found)==1:
+            key='标题括号';value=next(iter(found.values()))
+        else:
+            return '\n未能唯一核实当前变体型号。仅保留有明确依据的型号，不从多款列表猜选，不把适配型号、尺寸或封装当成本款型号；无法确定时省略型号。'
+        return '\n当前型号线索（来自'+key+'）：'+value+'。保留完整编号及后缀，排除其他候选型号。若仅为适配对象、封装或规格，不作为本款型号。'
     return ('\n\n当前选中变体型号（来自 Color）：'+value+
             '\n此值是本款的型号线索，不作为颜色翻译。即使标题没有括号，也优先使用本款完整型号，保持大小写和后缀，在 Short Title、Long Title 和 Keywords 中保留。不要把同系列其他可选型号写成本款，不推断兼容性。若只是规格或数量，不作为型号。')
 
 def prompt_for(pid,url,source,rules,token=None):
     if not re.fullmatch(r'\d{9}',str(pid)):raise ValueError('缺少商品编号')
-    canonical(url);source=check_content(source['title'],source['bullets'],source['description'],allow_partial=True,selected_color=source.get('selected_color'))
+    canonical(url);source=check_content(source['title'],source['bullets'],source['description'],allow_partial=True,selected_color=source.get('selected_color'),item_model=source.get('item_model'))
     validate_rules(rules);token=token or uuid.uuid4().hex
     # The supplied editable template has three empty placeholders at its end.
     # Replace those placeholders rather than appending duplicate field names.
