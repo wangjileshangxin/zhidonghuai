@@ -28,6 +28,43 @@ def list_forms(text):
     if not re.search(marker,text):return set()
     return {normalized(re.sub(marker,prefix,text)) for prefix in ('','• ','- ','* ')}
 
+def copy_plain(text):
+    # Only strip paired emphasis and presentation controls in the body.
+    # Keep signed values, model punctuation, digit spacing and binding footer.
+    import unicodedata
+    head,sep,tail=text.partition('文案开始：')
+    if not sep or '文案结束：' not in tail:return text
+    head=unicodedata.normalize('NFC',head)
+    head=re.sub(r'[\u00ad\u2060\ufe0e\ufe0f\u200e\u200f]','',head)
+    head=re.sub(r'(?m)^[ \t]*(?:[-*•+▪●▶✓✔]|#{1,6})[ \t]+(?=[A-Za-z\u4e00-\u9fff【])','',head)
+    head=re.sub(r'(?<!\w)(\*\*|__|\*)(?=[A-Za-z\u4e00-\u9fff])([^*\n_]{1,180}?)\1(?!\w)',r'\2',head)
+    return head+sep+tail
+
+def format_source(text):
+    # The source archive, variant selection, user rules and response schema stay intact.
+    lines=[]
+    for line in text.splitlines():
+        line=re.sub(r'[\u00ad\u200b\u2060\ufeff\ufe0e\ufe0f\u200e\u200f]','',line)
+        line=re.sub(r'[🚗🚙👉✅✔⭐🔹🔸◆✦]+',' ',line)
+        line=re.sub(r'\s+',' ',line).strip()
+        if not line:continue
+        line=re.sub(r'^(?:[-*•+▪●▶✓]|#{1,6}) +(?=[A-Za-z\u4e00-\u9fff【])','',line)
+        line=re.sub(r'^(?:•|▪|●|▶|✓)+\s*','',line)
+        line=re.sub(r'(?<!\w)(\*\*|__|\*)(?=[A-Za-z\u4e00-\u9fff])([^*\n_]{1,180}?)\1(?!\w)',r'\2',line)
+        if line in ('标题：','五点描述：','产品描述：'):
+            lines.append(line)
+        elif line:
+            if lines and lines[-1] in ('标题：','五点描述：','产品描述：'):lines[-1]+=line
+            else:lines.append(line)
+    return '\n'.join(lines)
+
+def diff_kind(ch):
+    import unicodedata
+    if not ch:return 'end'
+    if ch.isspace():return 'space'
+    if ch in '*_#•-+':return 'marker'
+    return unicodedata.category(ch)
+
 class CopyProbe(dict):
     # Attribute is transient, never serialized into the diagnostic report.
     observed=None
@@ -66,6 +103,7 @@ class DraftSession:
         self.url=canonical_doubao(url)
         if not self.url:raise ValueError('豆包文案对话网址未核实')
         if not isinstance(expected,str) or len(expected)>40000:raise ValueError('文案超出输入框核验长度限制（40000字符）')
+        self.raw_expected=expected
         self.forms=list_forms(expected) if "文案开始：" in expected and "文案结束：" in expected else set()
         self.expected=normalized(expected);self.diag=diag;self.require_reply=require_reply
         self.job=secrets.token_hex(16);self.finished=False;self.connected=False
@@ -102,6 +140,11 @@ class DraftSession:
         if not getattr(self,'image_only',False) and actual!=self.expected and actual in self.forms:
             self.diag.update(list_format_verified=True)
             actual=self.expected
+        if (isinstance(self.diag,CopyProbe) and actual!=self.expected and not getattr(self,'image_only',False)
+                and '文案开始：' in self.raw_expected and '文案结束：' in self.raw_expected
+                and normalized(copy_plain(self.raw_expected))==normalized(copy_plain(value))):
+            self.diag.update(copy_format_verified=True)
+            actual=self.expected
         if actual!=self.expected and getattr(self,'image_only',False):
             if image_equivalent(self.expected,actual):
                 self.diag.update(image_format_equivalent=True)
@@ -111,6 +154,9 @@ class DraftSession:
                 self.diag['repairable_image']=repairable_image(self.expected,actual)
             self.diag['state']='text_mismatch'
             self.diag['first_difference']=next((i for i,(a,b) in enumerate(zip(actual,self.expected)) if a!=b),min(len(actual),len(self.expected)))
+            if isinstance(self.diag,CopyProbe):
+                i=self.diag['first_difference']
+                self.diag.update(expected_kind=diff_kind(self.expected[i:i+1]),actual_kind=diff_kind(actual[i:i+1]))
             return 200,{'accepted':False}
         self.diag.pop('first_difference',None)
         self.diag.update(state='verified',verified=True);self.finished=True

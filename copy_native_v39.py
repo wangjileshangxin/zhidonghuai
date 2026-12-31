@@ -1093,6 +1093,7 @@ class Browser:
     def verify_copy_paste(self,phase,prompt):
         from doubao_draft_bridge import normalized,fingerprint
         from image_dom import check_batch_abort
+        from doubao_draft_bridge import copy_plain
         d=self.draft_diagnostics
         for attempt in range(3):
             try:
@@ -1100,6 +1101,7 @@ class Browser:
                 return
             except RuntimeError:
                 proof=d.get(phase,{})
+                d.setdefault('paste_events',[]).append({**dict(proof),'index':attempt+1})
                 actual=getattr(proof,'observed',None)
                 if not (getattr(self,'fixed_chat_id',None) and actual and proof.get('state')=='text_mismatch'
                         and proof.get('actual_sha256')==fingerprint(normalized(actual))
@@ -1123,14 +1125,19 @@ class Browser:
                 self.verify_doubao_draft('repair_empty','')
                 d['mismatch_cleared']=True
                 raise RuntimeError('本次文案粘贴两次修复仍未通过，已核实输入框清空，未发送。')
-            value=prompt.replace('\r\n','\n').replace('\n','\r\n') if not attempt else re.sub(r'(?m)^[ \t]*[-*•][ \t]+(?=[A-Za-z\u4e00-\u9fff【])','',prompt)
+            # Plain paste avoids editor Markdown transformations. Last attempt
+            # folds body line breaks only, leaving the reply template intact.
+            value=copy_plain(prompt)
+            if attempt:
+                head,sep,tail=value.partition('文案开始：')
+                value=normalized(head)+'\n'+sep+tail
             seq=self.clip.set(value)
             self.verify_doubao_draft('repair_dispatch',normalized(actual))
             require(self.clip.seq()==seq and self.clip.get()==value,'文案剪贴板已变化')
             self.check_copy(True);check_batch_abort()
             d['repair_attempts']=attempt+1
             self.keyboard.send_keys('^a',pause=.05)
-            self.keyboard.send_keys('^v',pause=.05)
+            self.keyboard.send_keys('^+v',pause=.05)
 
     def recover_verified_draft(self, prompt, pid, url, source, prior=None, checkpoint=lambda **kw:None):
         from fixed_dialogs import role_id,select_existing

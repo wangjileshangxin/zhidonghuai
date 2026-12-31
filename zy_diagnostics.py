@@ -20,6 +20,8 @@ FLAGS=set(FLAGS)|{'count_only_accepted','originals_deleted','image_content_verif
 NUMBERS=set(NUMBERS)|{'observed_image_count','original_image_count','image_count'}
 CODES=set(CODES)|{'count_only_policy','image','copy','image_job_id','copy_run_id'}
 CODES.update({'reason','state'})
+CODES.update({'expected_kind','actual_kind'})
+FLAGS.update({'copy_format_verified'})
 def compact(r):
     if not isinstance(r,dict):return {}
     out={}
@@ -249,11 +251,11 @@ def export(root,target,source=False):
     browser=load('browser_selection',data/'task04_browser_settings.json').get('browser','edge')
     env=dict(disk_extension=detail(local).get('version'),browser=browser if browser in ('edge','chrome','firefox','adspower','default') else 'unknown',
              edge_pair_file=(data/'amazon_dom_client_edge.json').is_file(),other_pair_file=(data/'amazon_dom_client.json').is_file(),integrity=integrity)
-    summary=dict(version='V1.12.52',schema=2,created=datetime.now().astimezone().isoformat(),product_id=pid,job_id=jid,
+    summary=dict(version='V1.12.53',schema=2,created=datetime.now().astimezone().isoformat(),product_id=pid,job_id=jid,
                  reports=reports,check_counts=dict(counts),notes=notes,omitted=sorted(set(issues)),source_files=[k for k in payload if k.startswith('source/')],trace_count=len(trace))
     put('diagnosis.json',summary);put('reports_inventory.json',inventory);put('environment.json',env)
     put('image_jobs.json',jobs);put('timeline.json',sorted(timeline,key=lambda x:x['time']));put('browser_trace.json',trace)
-    text=['智赢工作台诊断 V1.12.52','商品 '+str(pid)+'   任务 '+str(jid),'批次阶段 '+str(batch.get('phase'))+'   状态 '+str(batch.get('status')),
+    text=['智赢工作台诊断 V1.12.53','商品 '+str(pid)+'   任务 '+str(jid),'批次阶段 '+str(batch.get('phase'))+'   状态 '+str(batch.get('status')),
           '生成核对 '+str(dict(counts)),'扩展采样 %d 次'%len(trace),'磁盘扩展 '+str(env['disk_extension'])+'   最近响应版本 '+str(trace[-1].get('extension_version') if trace else '未知'),
           *notes,'未读取或校验异常 %d 项，详见 diagnosis.json 和 reports_inventory.json。'%len(summary['omitted']),
           'image_jobs.json 为当前商品任务历史。browser_trace.json 中 requested_index 从 0 起，-1 为整批核对，slot 从 1 起。']

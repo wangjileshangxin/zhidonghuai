@@ -331,6 +331,13 @@ def run(root=ROOT,run_id=None,*,erp_factory=None,browser_factory=None,public_fet
             return r
         update(phase='prepare_copy_prompt')
         rules=read_rules(root,'copy');prompt,token=prompt_for(pid,url,source,rules)
+        if platform=='豆包':
+            from copy_contract_v39 import source_blocks,dimension_text
+            from doubao_draft_bridge import format_source
+            original=dimension_text(source_blocks(source))
+            before,found,after=prompt.partition(original)
+            if found:
+                prompt=before+format_source(original)+after
         update(prompt=prompt,task_token=token,reply_format="plain_v2",platform=platform,phase='prepare_ai')
         if browser is None:browser=browser_factory(root,r['platform'])
         recovered=False
