@@ -6,6 +6,12 @@ from amazon_dom_bridge import handler,PORT,ID_RE
 from image_stage import require,decode_image,FORMATS
 from batch_paste import now
 
+
+def check_batch_abort():
+    import os
+    path=os.environ.get('ZY_BATCH_ABORT')
+    if path and Path(path).is_file():raise RuntimeError('已请求停止当前批次')
+
 class Reader:
  def __init__(self,root,cid,token,count,index):
     self.client=json.loads(extension_pin(root).read_text(encoding='utf-8-sig'))['client_id']
@@ -38,6 +44,7 @@ def read_turn(root,cid,token,count,index=-1,*,background=False,max_wait=None):
         server.timeout=.25;start=time.monotonic()
         linked=None
         while not r.result:
+            check_batch_abort()
             if max_wait is not None and time.monotonic()-start>=max_wait:break
             if r.connected and linked is None:linked=time.monotonic()
             if time.monotonic()>=(linked+18 if linked is not None else start+38):break
@@ -101,11 +108,14 @@ def collect(ctx,ob,cid,folder,before,out,save,wait,snapshot,*,activate=None):
             q['background_read']=True
             if q.get('status')!='ok' or not q.get('raw'):
                 reason=q.get('reason') or q.get('status')
-                out.setdefault('fallbacks',[]).append(dict(index=i+1,reason=reason));save()
-                require(reason not in ('ambiguous','changed','duplicate_marker','duplicate_source','reply_boundary','image_after_marker') and not str(reason).startswith('image_count_'),'本批网页图片归属不明确，未点击')
-                if not i and not (n>1 and q.get('card_only') is True and q.get('status')=='ok'):return None
-                if ob is None:ob=activate()
-                q={}
+                if reason in ('fetch_failed','resource_unavailable','original_missing','timeout','not_ready','images_loading'):
+                    check_batch_abort();time.sleep(.5)
+                    q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i,background=True)
+                    q['background_read']=True
+                reason=q.get('reason') or q.get('status')
+                out['background_status']=reason;save()
+                require(q.get('status')=='ok' and q.get('raw'),'后台未取得第%d张原图（%s），保留已下载文件，不点击网页。'%(i+1,reason))
+            require(q.get('reader')=='original-5','请重新加载工作台扩展并刷新豆包，未使用旧预览图。')
         if not q:
             guard()
             q=read_turn(ctx['root'],cid,ctx['image_turn_token'],n,i)

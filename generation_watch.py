@@ -286,7 +286,7 @@ class Observer(WindowsAdapter):
         v=inspect_frame(im,count,self.root/'generation_templates',force_marker=True) if token else inspect_frame(im,count,self.root/'generation_templates')
         if token and cid and count>=1 and v['state'] not in ('generating','chat_transition'):
             from image_dom import read_turn
-            try:reply=read_turn(self.root,cid,token,count)
+            try:reply=read_turn(self.root,cid,token,count,background=True)
             except Exception as exc:reply={'status':type(exc).__name__}
             v['image_extension']=reply.get('status')
             v['image_reader']=str(reply.get('reader','legacy'))[:40]
@@ -378,6 +378,25 @@ def can_reobserve_completed(ctx,g):
                 and g.get('image_turn_token')==ctx['image_turn_token']
                 and not any((ctx['job']/n).exists() for n in ('visual_download.json','erp_return','erp_submit.json')))
 
+
+class BackgroundTurn:
+    def __init__(self,root):
+        self.root=root
+        self.failures=0
+    def observe(self,count):
+        from image_dom import read_turn
+        cid=self.conversation_id
+        token=self.image_turn_token
+        reply=read_turn(self.root,cid,token,count,background=True,max_wait=56)
+        state=reply.get('status')
+        if state=='ok':
+            require((reply.get('cid'),reply.get('token'),reply.get('index'),reply.get('count'))==(cid,token,-1,count),'后台返回的对话、图号或张数不匹配')
+            self.failures=0
+            return cid,dict(state='completion_candidate',image_extension='ok',current_turn_verified=True,
+                completion_evidence='extension_images',turn_proof=dict(method='extension_images',token=token,count=count))
+        self.failures=self.failures+1 if state in ('no_extension_contact','timeout','different_browser_pairing','ambiguous') else 0
+        require(self.failures<3,'后台连续三次未读到唯一修图页（%s），请检查工作台扩展连接。已保留原批次。'%state)
+        return cid,dict(state='idle_unconfirmed',image_extension=state)
 
 def review_fixed(ctx,uid):
     """A historical click is never a reason to enter the live generation loop."""
@@ -509,12 +528,14 @@ def run(root,job,uid,observer_factory=None,timeout=1200,clock=time.monotonic,sle
         local_id=None;local_busy_continuous=False;fixed_idle_since=None;consecutive_focus_losses=0;occluded_since=None
         try:
             from deferred_images import result_observer
-            ob=result_observer(observer_factory,ctx,resume_target(ctx,a),resume and fixed,out)
+            ob=BackgroundTurn(ctx["root"]) if fixed and verify_dispatch else result_observer(observer_factory,ctx,resume_target(ctx,a),resume and fixed,out)
             if bound:ob.conversation_id=bound
             if fixed:
                 ob.image_turn_token=token
                 if resume:ob.select_fixed_resume(fixed)
             while clock()<deadline:
+                from image_dom import check_batch_abort
+                check_batch_abort()
                 try:
                     cid,v=ob.observe(ctx['count']);state=v['state']
                     # Each fresh, identity-guarded frame proves that focus

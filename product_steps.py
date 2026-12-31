@@ -115,6 +115,8 @@ def run_request(root,request,*,log_dir=None,progress=lambda r,elapsed:None,requi
     Normal UI may display a valid failure report; batch also requires exit 0.
     """
     root=Path(root);path=root/request.report;watch=root/(request.watch or request.report)
+    from image_dom import check_batch_abort
+    check_batch_abort()
     before=fingerprint(path);watch_before=fingerprint(watch)
     folder=Path(log_dir) if log_dir is not None else root/'data'/'worker_logs'
     folder.mkdir(parents=True,exist_ok=True)

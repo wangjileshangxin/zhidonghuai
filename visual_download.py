@@ -169,8 +169,8 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
             if ctx['count']>1:require(bound,'批量下载必须绑定本批正式对话，先恢复原任务生成监控。')
             folder=Path(read_config(ctx['root']/'data'/'config.json')['download']).expanduser()
             out['download_directory']=str(folder);save()
-            require(folder.is_absolute() and folder.is_dir(),'请在基础路径设置中填写浏览器真实下载目录（本机为 D:\\浏览器下载）。')
-            before=snapshot(folder)
+            if not (fixed and not manual):require(folder.is_absolute() and folder.is_dir(),'请在基础路径设置中填写浏览器真实下载目录（本机为 D:\\浏览器下载）。')
+            before={} if fixed and not manual else snapshot(folder)
             require(not any(v[0].suffix.lower() in TEMP_EXT for v in before.values()),'下载目录仍有未完成文件，暂停下载。')
             from deferred_images import result_observer
             def activate():
@@ -184,8 +184,8 @@ def run(root,job,uid,manual=False,observer_factory=DownloadObserver,wait=wait_fi
                 from image_dom import collect
                 out.update(conversation_id=bound,conversation_binding='generation_record')
                 result=collect(ctx,None,bound,folder,before,out,save,wait,snapshot,activate=activate)
-                if result is not None:return result
-                out.update(mode='foreground_fallback',phase='foreground_fallback');save()
+                require(result is not None,'未取得本批原图，未点击页面。')
+                return result
             ob=activate()
             kind,cid=address_state(ob.address());require(kind=='chat' and cid and (not bound or cid==bound),'当前不是本批已绑定的豆包对话。请选中原任务编号 '+str(bound or '')+'，不要下载历史商品。')
             out.update(conversation_id=cid,conversation_binding='generation_record' if bound else 'operator_selected_current_chat',phase='locate_image');save()

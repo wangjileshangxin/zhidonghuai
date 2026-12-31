@@ -56,7 +56,7 @@ class App:
         scale=min(float(root.tk.call('tk','scaling')),max(1.33,min((sw-30)/940,(sh-80)/700)*1.36))
         if scale<float(root.tk.call('tk','scaling')):root.tk.call('tk','scaling',scale)
         ratio=max(1,scale/1.45)
-        root.title('智赢跨境 · 自动化工作台 V1.12.32')
+        root.title('智赢跨境 · 自动化工作台 V1.12.33')
         root.geometry(f'{min(sw-20,round(1080*ratio))}x{min(sh-72,round(770*ratio))}')
         root.minsize(min(sw-20,round(940*ratio)),min(sh-72,round(700*ratio)))
         root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
@@ -66,7 +66,7 @@ class App:
         style.configure('Action.TButton',background='white',foreground='#183c57',padding=(10,6))
         top=tk.Frame(root,bg='#16354d',padx=20,pady=10);top.pack(fill='x')
         tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
-        tk.Label(top,text='图片与文案连续处理    V1.12.32',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
+        tk.Label(top,text='图片与文案连续处理    V1.12.33',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -131,6 +131,8 @@ class App:
             btn.pack(side='left',padx=(0,8));self.buttons.append(btn)
         batchbar=ttk.Frame(info);batchbar.pack(fill='x',pady=(8,0))
         self.add_inline_button(batchbar,'开始 / 继续全流程',self.start_batch,True)
+        self.abort_button=tk.Button(batchbar,text='■ 立即停止',bg='#b42332',fg='white',activebackground='#8f1523',activeforeground='white',font=('Microsoft YaHei UI',10,'bold'),command=self.abort_batch,state='disabled')
+        self.abort_button.pack(side='left',padx=5)
         ttk.Label(batchbar,text='数量').pack(side='left',padx=(8,4))
         initial_limit='全部';previous=None
         try:
@@ -539,6 +541,9 @@ class App:
                 msg='商品 '+c['product_id']+'，应有 '+str(c['count'])+' 张。请核对修图输入框中的所有图片均属该商品，且没有发送过本批。确认后将检查已有附件、写入提示词并发送，不再粘贴图片。是否继续？'
                 if not messagebox.askyesno('核对已有附件',msg,parent=self.root,default='no'):return
                 write_json(ROOT/'data'/'attachment_confirmations'/(uid+'.json'),pending)
+        stop_path=ROOT/'data'/('abort_'+uid+'.request')
+        self.abort_path=stop_path
+        self.abort_button.config(state='normal')
         self.batch_id=uid;self.busy=True;self.set_prompt_enabled(False)
         self.show_blocker(None)
         for b in self.buttons:b.config(state='disabled')
@@ -554,9 +559,39 @@ class App:
             try:
                 exe=ROOT/'.venv'/'Scripts'/'python.exe'
                 with (ROOT/'data'/('batch_launcher_'+uid+'.log')).open('w',encoding='utf-8') as log:
-                    proc=subprocess.Popen([str(exe),'-X','utf8','-B',str(ROOT/'batch_workflow.py'),'--run-id',uid,'--limit',str(limit)]+args+(['--detail',manual_pid] if manual_pid else []),cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    if stop_path.exists():raise RuntimeError('已取消启动')
+                    proc=subprocess.Popen([str(exe),'-X','utf8','-B',str(ROOT/'batch_workflow.py'),'--run-id',uid,'--limit',str(limit)]+args+(['--detail',manual_pid] if manual_pid else []),cwd=ROOT,env=dict(os.environ,ZY_BATCH_ABORT=str(stop_path)),stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     last=None
+                    abort_at=None
                     while proc.poll() is None:
+                        if stop_path.exists():
+                            abort_at=abort_at or time.monotonic()
+                            if time.monotonic()-abort_at>3:
+                                # Restrict forced cancellation to this launcher's Python workers.
+                                import psutil
+                                try:
+                                    parent=psutil.Process(proc.pid)
+                                    if parent.ppid()==os.getpid() and proc.poll() is None:
+                                        parent.suspend()
+                                        try:
+                                            children=parent.children(recursive=True)
+                                            workers=[]
+                                            for child in children:
+                                                try:
+                                                    if child.name().lower() in ('python.exe','pythonw.exe','python','python3') and child.environ().get('ZY_BATCH_ABORT')==str(stop_path):
+                                                        child.kill();workers.append(child)
+                                                except psutil.NoSuchProcess:pass
+                                            psutil.wait_procs(workers,timeout=2)
+                                            proc.kill()
+                                        finally:
+                                            if proc.poll() is None:
+                                                try:parent.resume()
+                                                except psutil.NoSuchProcess:pass
+                                except psutil.NoSuchProcess:pass
+                                except Exception as err:
+                                    time.sleep(.5)
+                                    self.q.put(('batch_progress',dict(run_id=uid,detail='停止失败，继续监控 '+str(err))))
+                                continue
                         try:
                             current=action_path if blocker and not path.exists() else path
                             stamp=(current,current.stat().st_mtime_ns)
@@ -574,8 +609,23 @@ class App:
                 r=read(path)
                 if r.get('run_id')!=uid or not r.get('finished_at'):raise RuntimeError('未收到本批完整结束报告；可能已有操作，请核对后再启动。')
             except Exception as e:r={'run_id':uid,'status':'stopped','error':str(e),'limit':limit,'completed_count':0}
+            if stop_path.exists():
+                try:
+                    last_report=read(path)
+                    if last_report.get('run_id')==uid:r=last_report
+                except Exception:pass
+                r.update(status='operator_stopped',error='已停止本地批次。已发请求可能仍在执行，继续前请核对当前商品。')
             self.q.put(('action_done' if blocker and not path.exists() else 'batch_done',r))
         self.root.after(350,lambda:threading.Thread(target=work,daemon=True).start())
+    def abort_batch(self):
+        if not self.batch_id:return
+        try:
+            self.abort_path.touch()
+            self.request_batch_stop()
+            self.abort_button.config(state='disabled')
+            self.summary.set('正在终止当前批次，请等待进程退出。保留已保存的图片和文案。')
+        except OSError as exc:messagebox.showerror('停止失败',str(exc),parent=self.root)
+
     def request_batch_stop(self):
         if not self.batch_id:return
         try:
@@ -779,7 +829,7 @@ class App:
                     text=r.get('error') or r.get('detail') or '正在核对旧商品'
                     self.summary.set(text)
                     if typ=='action_progress':continue
-                    self.busy=False;self.batch_id=None;self.protection_button(None)
+                    self.abort_button.config(state="disabled");self.busy=False;self.batch_id=None;self.protection_button(None)
                     self.set_prompt_enabled(True);self.visible_task.finish()
                     for b in self.buttons:b.config(state='normal')
                     self.refresh();self.logline(text);self.root.deiconify();self.root.lift()
@@ -790,7 +840,7 @@ class App:
                     if r.get('run_id')!=self.batch_id:continue
                     self.render_batch(r)
                     if typ=='batch_progress':continue
-                    self.busy=False;self.batch_id=None;self.protection_button(r)
+                    self.abort_button.config(state="disabled");self.busy=False;self.batch_id=None;self.protection_button(r)
                     self.set_prompt_enabled(True);self.visible_task.finish()
                     for b in self.buttons:b.config(state='normal')
                     text={'completed':'本轮连续处理完成。','visible_boundary':'已到安全边界，未确认下一商品。','operator_stopped':'已按请求停止，不再处理新商品。'}.get(r.get('status'),'连续任务安全停止，未自动重试。')
@@ -949,7 +999,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.32')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.33')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -1006,7 +1056,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.32','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.33','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -1144,7 +1194,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.32','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.33','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

@@ -90,9 +90,17 @@ async function imageTurn(job){
  const rect=el.getBoundingClientRect(),src=el.currentSrc||el.src;
  const result={status:'ok',count:imgs.length,rect:[rect.left,rect.top,rect.right,rect.bottom],vw:innerWidth,vh:innerHeight,dpr:devicePixelRatio};
  if(layered.has(el))return {...result,reason:'ambiguous_layers',card_only:true};
- if(Math.max(el.naturalWidth,el.naturalHeight)>=1000&&/^(https:|blob:)/.test(src)){
+ const raw=await new Promise(resolve=>{
+  const id=crypto.randomUUID();
+  function end(url){clearTimeout(t);removeEventListener('message',on);resolve(url)}
+  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id)end(e.data.url)}
+  const t=setTimeout(()=>end(null),1800);
+  addEventListener('message',on);window.postMessage({type:'zy:lookup',id,src},location.origin);
+ });
+ if(!raw||!/^https:\/\/([a-z0-9-]+\.)*(doubao\.com|byteimg\.com|bytedance\.com|volces\.com|ibytedtos\.com|bytedance\.net|doubao\.cn|bytecdn\.cn)\//i.test(raw))return {...result,reason:'original_missing'};
+ if(raw){
   try{
-   const resp=await fetch(src,{signal:AbortSignal.timeout(6500),credentials:'same-origin'});
+   const resp=await fetch(raw,{signal:AbortSignal.timeout(6500),credentials:'same-origin'});
    if(resp.ok&&/^image\/(jpeg|png|webp)\b/i.test(resp.headers.get('content-type')||'')){
     const blob=await resp.blob();
     if(blob.size<12582912){
@@ -105,13 +113,13 @@ async function imageTurn(job){
  }
  if(!same()||find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
  const r=el.getBoundingClientRect();result.rect=[r.left,r.top,r.right,r.bottom];
- if(!result.bytes&&!result.reason)result.reason=Math.max(el.naturalWidth,el.naturalHeight)<1000?'small_preview':'resource_unavailable';
+ if(!result.bytes&&!result.reason)result.reason='resource_unavailable';
  return result;
 }
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'dom-layers-4',client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};
