@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.38'
+VERSION='V1.12.39'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -135,10 +135,11 @@ def already_retried_empty(root,pid,jid):
 def manual_unconfirmed(g):
     checks=g.get('checks') or []
     return (g.get('previous_result_only') is True and g.get('pending_send_review') is True
-            and g.get('phase')=='await_fixed_result' and g.get('status')=='generation_unconfirmed'
+            and g.get('phase') in ('await_fixed_result','previous_unconfirmed') and g.get('status')=='generation_unconfirmed'
             and g.get('current_turn_verified') is False and not g.get('observations')
             and not g.get('busy_seen') and len(checks)>=2
-            and all(c.get('status') in ('timeout','marker_not_loaded') for c in checks))
+            and ((g['phase']=='await_fixed_result' and all(c.get('status') in ('timeout','marker_not_loaded') for c in checks))
+                 or (g['phase']=='previous_unconfirmed' and all(c.get('status')=='images_loading' for c in checks))))
 
 def _review_timeout(g):
     return (g.get('previous_result_only') is True and g.get('phase')=='previous_timeout'

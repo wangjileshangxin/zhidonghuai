@@ -71,11 +71,23 @@ async function imageTurn(job){
    for(const g of groups){
     const src=e=>e.currentSrc||e.src;
     const ready=g.items.filter(e=>e.complete&&e.naturalWidth>=96&&e.naturalHeight>=96&&/^(https:|blob:)/.test(src(e)));
+    // Ignore only demonstrable placeholders or duplicate renderings of the same file.
     const options=ready;
-    // Never substitute the back layer while another layer is still loading.
-    if(options.length!==g.items.length){
-      pending=g.items.find(e=>!options.includes(e));
-      diag={position:result.length+1,total:groups.length};
+    const unfinished=g.items.filter(e=>!ready.includes(e));
+    for(const img of unfinished){
+      if(job.background&&!img.complete&&img.loading==='lazy'&&/^https:/.test(src(img)))img.loading='eager';
+    }
+    const blocked=unfinished.filter(e=>{
+      if(!ready.length)return true;
+      if(ready.some(other=>src(other)===src(e)))return false;
+      return !(!e.getAttribute('src')&&!e.getAttribute('srcset')&&!e.currentSrc ||
+         /^data:image//i.test(src(e))&&e.complete&&e.naturalWidth<=8&&e.naturalHeight<=8);
+    });
+    if(!ready.length||blocked.length){
+      pending=blocked[0]||g.items[0];
+      diag={slot:result.length+1,layers:g.items.length,ready_layers:ready.length,
+       load_reason:!pending.complete?'pending':!pending.naturalWidth?'broken_or_empty':
+        Math.min(pending.naturalWidth,pending.naturalHeight)<96?'small_preview':'unsupported_source'};
       return fail('images_loading');
     }
     const sources=new Set(options.map(src));
@@ -99,7 +111,7 @@ async function imageTurn(job){
  // Avoid background-tab timer throttling. Python already verifies twice.
  if(job.background&&job.index===-1){
    if(imgs)return {status:'ok',count:imgs.length};
-   return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason};
+   return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason,...diag};
  }
  for(let attempt=0;attempt<24;attempt++){
    if(!job.background&&pending&&same()&&pending.isConnected&&(lastMove!==diag.position||attempt%6===0)){
@@ -107,14 +119,14 @@ async function imageTurn(job){
      if(pending.loading==='lazy')pending.loading='eager';
      pending.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
    }
-   if(attempt>=9&&!pending&&!imgs)return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason};
+   if(attempt>=9&&!pending&&!imgs)return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason,...diag};
    await new Promise(resolve=>setTimeout(resolve,300));
    const next=find();
    if(next&&imgs&&signature(next)===previous&&next.every((e,i)=>e===imgs[i])){imgs=next;break}
    imgs=next;previous=signature(next);
    if(attempt===23)return {status:imgs?'unstable_images':reason,diagnostic:diag};
  }
- if(!imgs)return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason};
+ if(!imgs)return {status:reason.startsWith('reply_boundary_')?'reply_boundary':reason,boundary:reason,...diag};
  if(job.index===-1)return {status:'ok',count:imgs.length};
  const i=job.index,el=imgs[i];
  if(!el)return {status:'no_image'};
@@ -153,7 +165,7 @@ async function imageTurn(job){
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',layout_reader:'interval-154',client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-156',client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};

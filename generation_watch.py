@@ -435,7 +435,7 @@ def review_fixed(ctx,uid):
             for attempt in range(2):
                 q=read_turn(root,cid,token,n,background=True,max_wait=56)
                 state=q.get('status')
-                out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),at=now()))
+                out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),slot=q.get('slot'),layers=q.get('layers'),ready_layers=q.get('ready_layers'),load_reason=q.get('load_reason'),at=now()))
                 if state not in ('timeout','no_extension_contact','different_browser_pairing') or attempt:
                     break
                 write_json(report,out)
@@ -445,7 +445,7 @@ def review_fixed(ctx,uid):
                 time.sleep(2)
                 q=read_turn(root,cid,token,n,background=True,max_wait=56)
                 state=q.get('status')
-                out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),at=now()))
+                out['checks'].append(dict(status=state,reader=q.get('reader'),layout_reader=q.get('layout_reader'),boundary=q.get('boundary'),slot=q.get('slot'),layers=q.get('layers'),ready_layers=q.get('ready_layers'),load_reason=q.get('load_reason'),at=now()))
             if state=='different_browser_pairing':
                 out.update(status='generation_unconfirmed',phase='pairing_required',error='未收到已配对扩展的响应，只检测到其他身份。请在固定修图页点击智赢扩展并用左侧“重新配对浏览器”核对。未重发。')
                 break
@@ -463,6 +463,9 @@ def review_fixed(ctx,uid):
                 require((q.get('cid'),q.get('token'),q.get('index'))==(cid,token,-1),'复核旧结果时对话或批号改变。')
                 out.update(status='generation_unconfirmed',phase='previous_unconfirmed',
                            error=('请重新加载智赢扩展 1.5.3 并刷新修图页。' if state=='reply_boundary' and not q.get('layout_reader') else '')+'旧批次 '+token+' 未核实 '+str(n)+' 张结果（'+str(state)+'），本轮未重新投图、未进入生成等待。')
+                if state=='images_loading':
+                    reason={'pending':'尚在加载','broken_or_empty':'资源为空或损坏','small_preview':'仅看到小尺寸预览','unsupported_source':'地址类型不支持'}.get(q.get('load_reason'),'未就绪')
+                    out['error']='第 '+str(q.get('slot') or '?')+' 张图片'+reason+'。请先在豆包查看原批次。确认无结果且已停止生成，才点“无图 · 重新复制”。'
                 if q.get('boundary')=='reply_boundary_no_images' or state=='no_images':
                     out['error']='旧回复未找到本批图片。自动重取仅一次，仍无图请核对原图和豆包输入框后使用单件重新取图。'
                 break
