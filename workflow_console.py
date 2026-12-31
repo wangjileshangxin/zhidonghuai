@@ -56,7 +56,7 @@ class App:
         scale=min(float(root.tk.call('tk','scaling')),max(1.33,min((sw-30)/940,(sh-80)/700)*1.36))
         if scale<float(root.tk.call('tk','scaling')):root.tk.call('tk','scaling',scale)
         ratio=max(1,scale/1.45)
-        root.title('智赢跨境 · 自动化工作台 V1.12.54')
+        root.title('智赢跨境 · 自动化工作台 V1.12.55')
         root.geometry(f'{min(sw-20,round(1080*ratio))}x{min(sh-72,round(770*ratio))}')
         root.minsize(min(sw-20,round(940*ratio)),min(sh-72,round(700*ratio)))
         root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
@@ -66,7 +66,7 @@ class App:
         style.configure('Action.TButton',background='white',foreground='#183c57',padding=(10,6))
         top=tk.Frame(root,bg='#16354d',padx=20,pady=10);top.pack(fill='x')
         tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
-        tk.Label(top,text='图片与文案连续处理    V1.12.54',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
+        tk.Label(top,text='图片与文案连续处理    V1.12.55',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -1023,6 +1023,9 @@ class App:
                     status=r.get('status')
                     text={'submission_ui_completed':'五项文案已核对，并观察到智赢提交界面完成；未获取服务器保存回执。','submit_dispatched_unverified':'五个文案框已核验，已点击确认提交一次；保存结果待人工核实。不要重复提交。','blocked_previous_task':'当前商品存在需核实的历史步骤，本次未重复发送/提交。','already_saved':'当前商品文案曾观察到提交界面完成，本次未重复处理。','no_recoverable_task':'当前商品暂无可恢复的已生成文案。','ai_outcome_unverified':'AI 已有发送意图或发送结果未核实；勿重发。可使用文案恢复回填。','erp_write_incomplete':'回填未全部完成；已保留原文案及已核验字段。请按具体失败原因处理，不必重新生成。','stopped_before_send':'文案任务在发送前停止。','stopped_before_erp_write':'文案已完整保存，回填前检查失败（未写入）。请按下方具体原因处理，不必重新生成。','resume_stopped':'恢复停止。'}.get(status,'文案任务停止。')
                     self.summary.set(text);self.logline(text+' '+str(r.get('error',''))+'\n报告：data/amazon_copy_result.json')
+                    if "标题长度无法安全调整" in str(r.get("error","")):
+                        text="已读取回复，标题超长，未回填。请核对标题，勿重新发送。"
+                        self.summary.set(text)
                     report_id=r.get('resume_run_id') or r.get('run_id') or ''
                     detail=text+'\n商品 '+str(r.get('product_id','未识别'))+'\n'+str(r.get('error',''))+'\n本次报告：data/copy_history/'+str(report_id)+'/report.json'
                     if r.get('can_import_reply') and status in ('blocked_previous_task','ai_outcome_unverified'):
@@ -1112,7 +1115,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.54')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.55')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -1169,7 +1172,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.54','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.55','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -1307,7 +1310,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.54','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.55','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

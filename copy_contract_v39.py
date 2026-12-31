@@ -76,7 +76,23 @@ def validated(raw,pid,token):
 
 HEADINGS=('short title','long title','five bullet points','product description')
 HEADINGS_V2=HEADINGS+('keywords',)
-def _tidy_pair(a,b):
+def _compact_title(title,limit,description):
+    # Keep every model, number and compatibility clause. Only omit a
+    # secondary feature if the description still supplies that information.
+    if len(title)<=limit:return title
+    for pattern,replacement in [(r'\bcompatible with\b','for'),(r'\b(?:premium quality|high quality|heavy duty quality|premium|professional grade|brand new)\s+','')]:
+        title=re.sub(pattern,replacement,title,flags=re.I)
+        if len(title)<=limit:return title
+    for m in reversed(list(re.finditer(r'\s+(?:[A-Za-z]+\s+)?with\s+[A-Za-z]+(?=\s+(?:for|fits)\s+|$)',title,re.I))):
+        words=m.group().lower().split()
+        if words[0] not in ('metal','plastic','rubber','aluminum','steel','brass','nylon','with'):continue
+        if len(title[:m.start()].split())<3:continue
+        if not all(re.search(r'\b'+re.escape(w)+r'\b',description,re.I) for w in words if w!='with'):continue
+        title=title[:m.start()]+title[m.end():]
+        if len(title)<=limit:break
+    return title.strip()
+
+def _tidy_pair(a,b,description=''):
     # Keep complete words, measurements and model numbers. Never clip a title.
     def clean(v):
         v=' '.join(v.split())
@@ -85,9 +101,9 @@ def _tidy_pair(a,b):
     if not a or not b:raise ValueError('标题为空')
     if len(a)>len(b):a,b=b,a
     if len(b)>125:
-        b=re.sub(r', +',' ',b)
+        b=_compact_title(re.sub(r', +',' ',b),125,description)
     if len(a)>75 or len(a)>=len(b):
-        a=re.sub(r', +',' ',a)
+        a=_compact_title(re.sub(r', +',' ',a),75,description)
     if len(a)>75 or len(a)>=len(b):
         # Omit a trailing compatibility clause only if also present in long.
         m=re.search(r'(?i)[, ]+((?:compatible with|fits) .+)$',a)
@@ -145,7 +161,7 @@ def plain_block(block,pid,token):
             rows=[m[2] for m in marks]
         rows=[re.sub(r'^[-•*]\s+','',x) for x in rows]
         raw['keywords']=_tidy_keys(rows)
-        raw['short_title'],raw['long_title']=_tidy_pair(raw['short_title'],raw['long_title'])
+        raw['short_title'],raw['long_title']=_tidy_pair(raw['short_title'],raw['long_title'],raw['product_description'])
     return validated(json.dumps(raw,ensure_ascii=False),pid,token)
 
 def extract_reply(text,pid,token,allow_json=True):
@@ -156,6 +172,11 @@ def extract_reply(text,pid,token,allow_json=True):
     # Match exact task-bound start/end lines (never read an unrelated reply).
     # The prompt contains an empty skeleton only; it cannot pass validation.
     marker=lambda s: r'(?m)^[ \t]*(?:\*\*)?'+re.escape(s)+r'(?:\*\*)?[ \t]*$'
+    # A copied reply may lose line breaks between section headings.
+    if start in clean and end in clean:
+        clean=clean.replace(start+' Short Title:',start+'\nShort Title:')
+        clean=re.sub(r' +(?=(?:Long Title|Five Bullet Points|Product Description|Keywords):)', '\n',clean)
+        clean=clean.replace(' '+end,'\n'+end)
     starts=list(re.finditer(marker(start),clean));ends=list(re.finditer(marker(end),clean))
     problem='未找到完整的本批首尾标记'
     out=[]
