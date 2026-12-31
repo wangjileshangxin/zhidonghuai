@@ -396,7 +396,8 @@ class BackgroundTurn:
                 completion_evidence='extension_images',turn_proof=dict(method='extension_images',token=token,count=count))
         self.failures=self.failures+1 if state in ('no_extension_contact','timeout','different_browser_pairing','ambiguous') else 0
         require(self.failures<3,'后台连续三次未读到唯一修图页（%s），请检查工作台扩展连接。已保留原批次。'%state)
-        return cid,dict(state='idle_unconfirmed',image_extension=state)
+        return cid,dict(state='idle_unconfirmed',image_extension=state,
+            **{k:reply[k] for k in ('extension_version','slot','layers','ready_layers','load_reason','layout_reader','group_count') if k in reply})
 
 def review_fixed(ctx,uid):
     """A historical click is never a reason to enter the live generation loop."""
@@ -439,7 +440,7 @@ def review_fixed(ctx,uid):
                 if state not in ('timeout','no_extension_contact','different_browser_pairing') or attempt:
                     break
                 write_json(report,out)
-            while pending_send and state in ('marker_not_loaded','images_loading','no_images','unstable_images') and time.monotonic()<retry_until:
+            while pending_send and not (state=='images_loading' and len(out['checks'])>=16 and all(x['status']=='images_loading' for x in out['checks'][-16:])) and state in ('marker_not_loaded','images_loading','no_images','unstable_images') and time.monotonic()<retry_until:
                 require((q.get('cid'),q.get('token'),q.get('index'))==(cid,token,-1),'复核时对话或批号改变。')
                 write_json(report,out)
                 time.sleep(2)
@@ -630,6 +631,10 @@ def run(root,job,uid,observer_factory=None,timeout=1200,clock=time.monotonic,sle
                 if fixed and verify_dispatch and not out['busy_seen'] and clock()>=grace_deadline:
                     out['phase']='await_fixed_result'
                 out['observations']=(out['observations']+[{'at':now(),'state':state,**{k:w for k,w in v.items() if k not in ('state','local_transition_from')}}])[-100:]
+                recent=out['observations'][-16:]
+                if len(recent)==16 and all(x.get('image_extension')=='images_loading' for x in recent):
+                    save()
+                    raise StageError('已找到本批标记，连续16次无法核实图片。第%s张，原因 %s，扩展 %s。请保留原任务并导出详细诊断包，未重发。'%(v.get('slot','?'),v.get('load_reason','unknown'),v.get('extension_version','未知')))
                 if state=='result_below_view' and bound and cid==bound and (ctx['count']==1 or v.get('scroll_method')=='latest_reply_arrow') and (out['busy_seen'] or resume or (fixed and v.get('scroll_method')=='latest_reply_arrow')):
                     streak=0
                     if fixed and len(out['viewport_events'])>=MAX_REVEAL_ATTEMPTS and v.get('image_extension')=='reload_extension_1.5':

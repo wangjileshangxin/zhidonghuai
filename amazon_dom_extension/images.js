@@ -13,6 +13,30 @@ async function imageTurn(job){
    return true;
  }
  const evidence={};
+ const mapped=new Map();
+ async function lookup(src){
+ return new Promise(resolve=>{
+  const id=crypto.randomUUID();
+  function end(url){clearTimeout(t);removeEventListener('message',on);resolve(url)}
+  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id){evidence.method=({"接口原图":"api","组件原图":"component","缩略图":"thumbnail"})[e.data.source]||"unknown";end(e.data.url)}}
+  const t=setTimeout(()=>end(null),1800);
+  addEventListener('message',on);window.postMessage({type:'zy:lookup',id,src},location.origin);
+ });
+
+ }
+ async function resolvePending(){
+   // Only a unique preview URL in this exact reply may prove an original exists.
+   for(let i=0;i<job.count && pending;i++){
+     const e=pending,src=e.currentSrc||e.src;
+     if(!job.background||!diag.unique_source||!/^https:/.test(src))break;
+     const original=await lookup(src);
+     if(!original||original===src||!/^https:/.test(original)||!e.isConnected||(e.currentSrc||e.src)!==src)break;
+     mapped.set(e,src);
+     const found=find();
+     if(found)return found;
+   }
+   return null;
+ }
  let reason='no_images';
  function fail(s){reason=s;return null}
  function find(){
@@ -90,15 +114,15 @@ async function imageTurn(job){
     for(const img of unfinished){
       if(job.background&&!img.complete&&img.loading==='lazy'&&/^https:/.test(src(img)))img.loading='eager';
     }
-    const blocked=unfinished.filter(e=>{
-      if(!ready.length)return true;
-      if(ready.some(other=>src(other)===src(e)))return false;
-      return !(!e.getAttribute('src')&&!e.getAttribute('srcset')&&!e.currentSrc ||
-         /^data:image//i.test(src(e))&&e.complete&&e.naturalWidth<=8&&e.naturalHeight<=8);
-    });
-    if(!ready.length||blocked.length){
-      pending=blocked[0]||g.items[0];
-      diag={slot:result.length+1,layers:g.items.length,ready_layers:ready.length,
+    // A broken overlay must not veto a complete image at the same coordinates.
+    const distinct=new Set(g.items.map(src).filter(u=>/^https:|^blob:/.test(u)));
+    if(!ready.length&&distinct.size===1){
+      const match=g.items.find(e=>mapped.has(e)&&mapped.get(e)===src(e));
+      if(match)options.push(match);
+    }
+    if(!options.length){
+      pending=g.items.find(e=>/^https:/.test(src(e)))||g.items[0];
+      diag={unique_source:distinct.size===1,slot:result.length+1,layers:g.items.length,ready_layers:ready.length,
        load_reason:!pending.complete?'pending':!pending.naturalWidth?'broken_or_empty':
         Math.min(pending.naturalWidth,pending.naturalHeight)<96?'small_preview':'unsupported_source'};
       return fail('images_loading');
@@ -121,7 +145,7 @@ async function imageTurn(job){
  }
  async function measure(){
  const signature=arr=>arr&&arr.map(e=>e.currentSrc||e.src).join('\n');
- let imgs=find(),previous=signature(imgs);
+ let imgs=find();if(!imgs&&pending)imgs=await resolvePending();let previous=signature(imgs);
  // Avoid background-tab timer throttling. Python already verifies twice.
  if(job.background&&job.index===-1){
    if(imgs)return {status:'ok',count:imgs.length};
@@ -146,17 +170,11 @@ async function imageTurn(job){
  if(!el)return {status:'no_image'};
  if(!job.background)el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
  await new Promise(r=>setTimeout(r,400));
- if(find()?.[i]!==el||!el.complete||!el.naturalWidth)return {status:'not_ready'};
+ if(find()?.[i]!==el||(!mapped.has(el)&&(!el.complete||!el.naturalWidth)))return {status:'not_ready'};
  const rect=el.getBoundingClientRect(),src=el.currentSrc||el.src;
  const result={status:'ok',count:imgs.length,rect:[rect.left,rect.top,rect.right,rect.bottom],vw:innerWidth,vh:innerHeight,dpr:devicePixelRatio};
  if(layered.has(el))return {...result,reason:'ambiguous_layers',card_only:true};
- const raw=await new Promise(resolve=>{
-  const id=crypto.randomUUID();
-  function end(url){clearTimeout(t);removeEventListener('message',on);resolve(url)}
-  function on(e){if(e.source===window&&e.origin===location.origin&&e.data?.type==='zy:found'&&e.data.id===id){evidence.method=({"接口原图":"api","组件原图":"component","缩略图":"thumbnail"})[e.data.source]||"unknown";end(e.data.url)}}
-  const t=setTimeout(()=>end(null),1800);
-  addEventListener('message',on);window.postMessage({type:'zy:lookup',id,src},location.origin);
- });
+ const raw=await lookup(src);
  if(!raw||!/^https:\/\/([a-z0-9-]+\.)*(doubao\.com|byteimg\.com|bytedance\.com|volces\.com|ibytedtos\.com|bytedance\.net|doubao\.cn|bytecdn\.cn)\//i.test(raw))return {...result,reason:'original_missing'};
  if(raw){
   try{
@@ -182,7 +200,7 @@ async function imageTurn(job){
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',layout_reader:'interval-157',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-158',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};
