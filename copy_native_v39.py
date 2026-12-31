@@ -30,6 +30,14 @@ class NativeClipboard:
         import win32clipboard as cb,win32con as con,win32api as wa
         self.g=g;self.guard=guard;self.cb=cb;self.con=con;self.wa=wa
     def seq(self):return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+    def _close(self):
+        try:self.cb.CloseClipboard()
+        except Exception as exc:
+            # Windows ERROR_CLIPBOARD_NOT_OPEN. The handle is already lost.
+            code=getattr(exc,'winerror',None) or (exc.args[0] if exc.args else None)
+            if code!=1418:raise
+            return False
+        return True
     def set(self,text):
         self.guard();h=self.g.CreateWindowEx(0,'STATIC','ZYing copy task clipboard',0,0,0,0,0,0,0,self.wa.GetModuleHandle(None),None)
         try:
@@ -40,16 +48,29 @@ class NativeClipboard:
             try:
                 self.cb.EmptyClipboard();self.cb.SetClipboardText(text,self.con.CF_UNICODETEXT)
                 require(self.cb.GetClipboardData(self.con.CF_UNICODETEXT)==text,'剪贴板核验失败')
-            finally:self.cb.CloseClipboard()
+                seq=self.seq()
+            finally:closed=self._close()
         finally:self.g.DestroyWindow(h)
+        if not closed:
+            self.guard()
+            require(self.seq()==seq and self.get()==text and self.seq()==seq,'剪贴板关闭异常后内容已变化，未粘贴')
         return self.seq()
     def get(self):
-        for n in range(20):
-            try:self.cb.OpenClipboard();break
-            except Exception:time.sleep(.1)
-        else:raise RuntimeError('剪贴板被占用')
-        try:return self.cb.GetClipboardData(self.con.CF_UNICODETEXT) if self.cb.IsClipboardFormatAvailable(self.con.CF_UNICODETEXT) else None
-        finally:self.cb.CloseClipboard()
+        for attempt in range(2):
+            for n in range(20):
+                try:self.cb.OpenClipboard();break
+                except Exception:time.sleep(.1)
+            else:raise RuntimeError('剪贴板被占用')
+            try:
+                seq=self.seq()
+                value=self.cb.GetClipboardData(self.con.CF_UNICODETEXT) if self.cb.IsClipboardFormatAvailable(self.con.CF_UNICODETEXT) else None
+            finally:closed=self._close()
+            if attempt:
+                require(seq==original_seq and self.seq()==seq and value==original,'剪贴板重新读取不一致，已暂停')
+            if closed:return value
+            original_seq,original=seq,value
+            self.guard()
+        raise RuntimeError('剪贴板连续关闭异常，无法确认内容，已暂停')
     def capture(self,keyboard,focus_guard,attempts=30,preserve=False):
         # Require a newly written clipboard, never a stale prompt/file.
         marker=None if preserve else 'ZYING_READ_'+uuid.uuid4().hex

@@ -78,13 +78,13 @@ def commit(erp,pid,url,result,r,update,*,preserve_legacy_titles=False,require_em
             update(failed_fields=dict(failed),writing_field=None)
             continue
         update(written_fields=r['written_fields']+[aid],writing_field=None)
+    # One final full read after checking the source, immediately before Submit.
+    require(canonical(erp.source())==url,'商品采集网址变化，未提交')
+    require(erp.product_id==pid,'当前商品变化，未提交')
     current=erp.inspect_all()
     verified=[k for k in values if current.get(k)==expected[k]]
     update(written_fields=verified,failed_fields={k:v for k,v in failed.items() if k not in verified})
     require(current==expected,'未核实全部五框：'+', '.join(k for k in values if k not in verified)+'；未确认提交，保留已核验内容')
-    require(canonical(erp.source())==url,'商品采集网址变化，未提交')
-    # Recheck all fields after returning from source URL region.
-    require(erp.inspect_all()==current,'提交前五个文案字段变化')
     button=erp.submit_button()
     update(phase='submit_erp',fields_verified=True,submit_intent=True,submit_button=button,backend_receipt_verified=False)
     erp.submit(button)
