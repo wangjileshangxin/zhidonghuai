@@ -290,7 +290,7 @@ def run(root=ROOT,run_id=None,*,erp_factory=None,browser_factory=None,public_fet
                 saved=json.loads(old_path.read_text(encoding='utf-8-sig'))
                 content=prior.get('source')
                 require(saved.get('product_id')==pid and saved.get('amazon_url')==url and saved.get('run_id')==old_id and saved.get('source')==content,'旧原文归档与当前商品不符')
-                require(check_content(content.get('title'),content.get('bullets'),content.get('description'),allow_partial=True)==content,'旧原文格式不符')
+                require(check_content(content.get('title'),content.get('bullets'),content.get('description'),allow_partial=True,selected_color=content.get('selected_color'))==content,'旧原文格式不符')
                 source=content;method='verified_existing_amazon_source';update(source_reused_from=old_id)
             except (OSError,ValueError,TypeError,KeyError,AttributeError):
                 source=None

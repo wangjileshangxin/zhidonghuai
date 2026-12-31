@@ -32,7 +32,7 @@ function extractAmazonDOM() {
   const bulletNodes=[...document.querySelectorAll('#feature-bullets')];
   const descNodes=[...document.querySelectorAll('#productDescription')];
   const rawCounts={title:titleNodes.length,bullets:bulletNodes.length,description:descNodes.length};
-  // Work only within the three requested IDs on the verified ASIN.
+  // Keep the selected variant separate from the original title.
   // Duplicate responsive or sticky copies must not stop unrelated fields.
   const candidates=titleNodes.filter(visible).map(node=>({node,text:clean(node.innerText)})).filter(x=>x.text);
   const main=candidates.filter(x=>x.node.closest('h1#title, #titleSection, #title_feature_div'));
@@ -74,7 +74,26 @@ function extractAmazonDOM() {
   const base={url:location.href,ready_state:document.readyState,counts,raw_counts:rawCounts,
     visible_title_count:candidates.length,main_title_count:main.length,title_strategy:titleStrategy,
     field_status:fieldStatus,available_sections:available};
-  return {...base,status:available?'extracted':'waiting_any_field',source:{title,bullets,description}};
+  // Read the selected label, never the list of swatches or hover previews.
+  const values=new Set();
+  const add=v=>{v=clean(v);if(v&&v.length<=80)values.add(v)};
+  for(const el of document.querySelectorAll('#inline-twister-expanded-dimension-text-color_name,#variation_color_name .selection,#variation_color_name select')){
+    if(visible(el))add(el.tagName==='SELECT'?el.selectedOptions?.[0]?.textContent:el.innerText);
+  }
+  for(const el of document.querySelectorAll('#inline-twister-expander-header-color_name[aria-label]')){
+    if(visible(el))add(/^Selected Colou?r is (.+?)(?:\. Tap to .*|\.?$)/i.exec(clean(el.getAttribute('aria-label')))?.[1]);
+  }
+  if(!values.size){
+    for(const row of document.querySelectorAll('#productOverview_feature_div tr,#productOverview tr,#productDetails_techSpec_section_1 tr')){
+      if(!visible(row)||row.cells.length!==2)continue;
+      if(/^(colou?r|颜色|顏色|色|farbe|couleur|colore)\s*[:：]?$/i.test(clean(row.cells[0].innerText)))add(row.cells[1].innerText);
+    }
+  }
+  const asin=/\/(?:dp|gp\/product)\/([a-z0-9]{10})/i.exec(location.href)?.[1];
+  const mismatch=[...document.querySelectorAll('input#ASIN')].some(e=>e.value&&asin&&e.value.toUpperCase()!==asin.toUpperCase());
+  if(mismatch||values.size>1)return {...base,status:'waiting_any_field'};
+  const variant=values.size?{selected_color:[...values][0]}:{};
+  return {...base,status:available?'extracted':'waiting_any_field',source:{title,bullets,description,...variant}};
 }
 // Concurrent first poll and toolbar click must share one storage write.
 let clientPromise;

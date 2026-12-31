@@ -83,7 +83,7 @@ class Session:
                 raise ValueError('原文结构无效')
             if bool(counts['title'])!=bool(src['title'].strip()) or (not counts['bullets'] and src['bullets']) or (not counts['description'] and src['description']):
                 raise ValueError('目标区域计数与原文不一致')
-            result=check_content(src['title'],src['bullets'],src['description'],allow_partial=True)
+            result=check_content(src['title'],src['bullets'],src['description'],allow_partial=True,selected_color=src.get('selected_color'))
             # Pin the first successfully used extension installation; future
             # requests will not automatically move to another AdsPower profile.
             if not self.pin.exists():write_json(self.pin,{'client_id':client})
