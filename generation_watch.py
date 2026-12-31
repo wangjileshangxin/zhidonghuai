@@ -446,6 +446,9 @@ def review_fixed(ctx,uid):
                 q=read_turn(root,cid,token,n,background=True,max_wait=56)
                 state=q.get('status')
                 out['checks'].append(dict(status=state,reader=q.get('reader'),at=now()))
+            if state=='different_browser_pairing':
+                out.update(status='generation_unconfirmed',phase='pairing_required',error='扩展身份与保存的配对不一致。请点左侧“重新配对浏览器”，再继续原商品，未重发。')
+                break
             if pending_send and state in ('timeout','no_extension_contact','marker_not_loaded'):
                 out.update(status='generation_unconfirmed',phase='await_fixed_result',
                            error='已发送，尚未读到本批结果（'+state+'），保留原任务，未重新发送。')

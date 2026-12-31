@@ -40,3 +40,54 @@ if __name__=='__main__':
     try:print(run(Path(__file__).resolve().parent))
     except OSError as e:print('请检查端口是否占用或文件权限，关闭工作台后重试。',e)
     except (ValueError,AttributeError):print('旧配对格式异常，未覆盖。')
+
+
+class ExplicitPair:
+    def __init__(self,cid,edge):
+        self.cid=cid;self.edge_only=edge;self.selected=None;self.wrong=False
+    def route(self,path,b):
+        if path=='/progress' and isinstance(b,dict) and b.get('relink_click') is True and b.get('image_protocol')==1 and ID_RE.fullmatch(str(b.get('client_id',''))):
+            if b.get('cid')==self.cid:self.selected=b['client_id']
+            else:self.wrong=True
+            return 200,{'relink':True}
+        return 200,{}
+
+def replace_pin(pin,old,client):
+    from core import write_json
+    import uuid
+    if not ID_RE.fullmatch(client) or pin.is_symlink() or (pin.read_bytes() if pin.exists() else None)!=old:
+        raise ValueError('配对文件已变化，请重新操作。')
+    if old is not None:
+        backup=pin.parent/'pair_backups'/(pin.stem+'_'+uuid.uuid4().hex+'.json')
+        backup.parent.mkdir(exist_ok=True)
+        backup.write_bytes(old)
+        if backup.read_bytes()!=old:raise ValueError('配对备份未通过核对')
+    write_json(pin,{'client_id':client})
+
+def dialog(root,parent):
+    import tkinter as tk
+    from tkinter import messagebox
+    from task04_browser import extension_pin,edge_selected
+    from batch_workflow import _fixed_image
+    from workbench_visibility import InstanceLock
+    cid=_fixed_image(root/'data')
+    if not cid:raise ValueError('请先配置固定修图对话。')
+    pin=extension_pin(root);old=pin.read_bytes() if pin.exists() else None
+    session=ExplicitPair(cid,edge_selected(root))
+    with InstanceLock(root/'data'/'workbench_batch.lock'),HTTPServer(('127.0.0.1',PORT),handler(session,PORT)) as srv:
+        srv.timeout=.01
+        w=tk.Toplevel(parent);w.title('重新配对修图浏览器');w.transient(parent)
+        label=tk.Label(w,justify='left',padx=20,pady=18,text='打开固定修图页 '+cid+'，点击浏览器工具栏的“智赢 Amazon 原文采集”图标。\n请使用 1.5.2 版工作台扩展。60 秒内有效。')
+        label.pack();tk.Button(w,text='取消',command=w.destroy).pack(pady=8)
+        end=time.monotonic()+60
+        def poll():
+            srv.handle_request()
+            if session.selected or time.monotonic()>end:w.destroy();return
+            if session.wrong:label.config(text='点到其他对话了，请切换至修图页 '+cid+' 再点扩展图标。')
+            w.after(60,poll)
+        w.grab_set();w.after(50,poll);parent.wait_window(w)
+        if not session.selected:return
+        if extension_pin(root)!=pin or _fixed_image(root/'data')!=cid:raise ValueError('设置已变化，请重试。')
+        if messagebox.askyesno('核对浏览器','确认已在目标账号的修图页 '+cid+' 点击工作台扩展？将备份并更新当前浏览器配对，保留商品记录。',parent=parent):
+            replace_pin(pin,old,session.selected)
+            messagebox.showinfo('已配对','切回暂停的商品，再点开始 / 继续全流程。',parent=parent)

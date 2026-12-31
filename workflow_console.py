@@ -56,7 +56,7 @@ class App:
         scale=min(float(root.tk.call('tk','scaling')),max(1.33,min((sw-30)/940,(sh-80)/700)*1.36))
         if scale<float(root.tk.call('tk','scaling')):root.tk.call('tk','scaling',scale)
         ratio=max(1,scale/1.45)
-        root.title('智赢跨境 · 自动化工作台 V1.12.33')
+        root.title('智赢跨境 · 自动化工作台 V1.12.34')
         root.geometry(f'{min(sw-20,round(1080*ratio))}x{min(sh-72,round(770*ratio))}')
         root.minsize(min(sw-20,round(940*ratio)),min(sh-72,round(700*ratio)))
         root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
@@ -66,7 +66,7 @@ class App:
         style.configure('Action.TButton',background='white',foreground='#183c57',padding=(10,6))
         top=tk.Frame(root,bg='#16354d',padx=20,pady=10);top.pack(fill='x')
         tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
-        tk.Label(top,text='图片与文案连续处理    V1.12.33',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
+        tk.Label(top,text='图片与文案连续处理    V1.12.34',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -80,6 +80,12 @@ class App:
         ttk.Separator(sidebar).pack(fill='x',pady=12)
         self.recover_button=ttk.Button(sidebar,text='恢复图片任务',command=self.recover_images,style='Action.TButton')
         self.recover_button.pack(fill='x',pady=2);self.buttons.append(self.recover_button)
+        def repair_pair():
+            try:
+                from pair_zy import dialog
+                dialog(ROOT,self.root)
+            except Exception as exc:messagebox.showerror('配对未完成',str(exc),parent=self.root)
+        self.add_button(sidebar,'重新配对浏览器',repair_pair)
         self.add_button(sidebar,'导出诊断包',self.export_diagnostics)
         # Preserve every proven standalone entry; normal work uses only the
         # full-flow button. The menu is disabled with other actions while busy.
@@ -428,7 +434,7 @@ class App:
 
     def skip_protected(self):
         if self.busy:return
-        from batch_workflow import manual_release,REPORT,product_id,retake_candidate
+        from batch_workflow import manual_release,REPORT,product_id,manual_candidate
         path=ROOT/'data'/REPORT
         try:report=read(path) if path.exists() else None
         except Exception as exc:
@@ -482,12 +488,14 @@ class App:
             if mode=='retake':
                 if old:
                     messagebox.showwarning('单件重新取图','请清空第一栏，只在第二栏填写商品编号。',parent=win);return
-                try:retake=retake_candidate(ROOT,new)
+                try:retake=manual_candidate(ROOT,new)
                 except Exception as exc:
                     messagebox.showerror('暂不能重新取图',str(exc),parent=win);return
                 msg=('商品 '+new+' · 原图 '+str(retake['count'])+' 张\n原图号 '+retake['image_turn_token']+
                      '\n\n仅在确认原批未成功、没有正在生成的任务或未处理草稿时继续。网页未找到图号也可能是旧记录未加载。'+
                      '\n\n将重新核对原批，仍找不到才重新复制全部原图、写入修图提示词并发送。可能重复消耗额度。后续会按单件流程保存图片和文案。')
+                if retake.get('repair_completed'):
+                    msg='商品 '+new+' 曾有提交记录。仅当您确认现在只剩原图、没有精修图，才可继续。程序将核对商品和原图数量，重新生成并添加图片，可能消耗额度。旧记录会保留。'
                 if not messagebox.askokcancel('确认单件重新取图',msg,parent=win,default='cancel'):return
             else:
                 action={'scan':'从第一页首件扫描当前分类全部商品','auto':'重扫当前分类并继续','detail':'只处理已打开的 '+new,'reset':'只解除保护，留在工作台'}[mode]
@@ -647,7 +655,9 @@ class App:
         for row in r.get('products',[]):
             im={'completed':'完成','reused':'旧状态已核实','pending':'待处理'}.get(row.get('image'),'待处理')
             co={'completed':'完成','reused':'旧状态已核实','pending_review':'提交待复核','preserved':'保留已有文案','pending':'待处理'}.get(row.get('copy'),'待处理')
+            if row.get('image')=='reused':im='已核对数量' if row.get('live_count_checked') else '沿用历史记录'
             if row.get('status') == 'skipped':
+                if row.get('skip_phase')=='manual':im=co='手动跳过'
                 if row.get('image') == 'pending' and str(row.get('skip_phase', '')).startswith('image'):
                     im = '跳过'
                 if row.get('skip_phase') == 'copy' and co == '待处理':
@@ -999,7 +1009,7 @@ class App:
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.33')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.34')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -1056,7 +1066,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.33','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.34','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -1194,7 +1204,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.33','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.34','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):

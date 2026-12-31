@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.33'
+VERSION='V1.12.34'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -54,7 +54,7 @@ def manual_release(root,expected,skip='',target='',*,retake=None):
     require(not target or product_id(target),'请核对打开的九位商品编号。')
     require(not target or skip!=target,'不能处理刚刚跳过的商品。')
     if retake is not None:
-        require(not skip and product_id(target) and retake==retake_candidate(root,target),
+        require(not skip and product_id(target) and retake==manual_candidate(root,target),
                 '要重取的商品或批号已改变，未授权重发。')
     require((read(latest) if latest.exists() else None)==expected,'批次已变化，请重新打开跳过窗口。')
     archive=data/'navigation_backups'/uuid.uuid4().hex
@@ -173,6 +173,22 @@ def retake_candidate(root,pid):
         j=ctx['job']
     return _retake_record(j,pid)
 
+def submitted_key(job,pid):
+    import hashlib
+    report=job/'erp_submit.json'
+    r=read(report)
+    require(confirmed_image(r,pid,job.name) and not (job/'review_results'/'.operation.lock').exists(),'历史提交记录或操作锁异常。')
+    return dict(repair_completed=True,product_id=pid,job_id=job.name,count=r['count'],image_turn_token='历史提交',digest=hashlib.sha256(report.read_bytes()).hexdigest())
+
+def manual_candidate(root,pid):
+    require(product_id(pid),'编号错误')
+    if not _held(root,pid):
+        r=image_history(root,pid,allow_current_unsent=True,allow_current_sent=True)
+        if r and confirmed_image(r,pid):
+            j=Path(read_config(Path(root)/'data'/'config.json')['output']).expanduser()/pid/'image_jobs'/r['job_id']
+            return submitted_key(j,pid)
+    return retake_candidate(root,pid)
+
 def _replaced_path(root,pid,j):
     return Path(root)/'data'/'replaced_image_jobs'/pid/(j.name+'.json')
 
@@ -261,7 +277,7 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
         if replacement.is_file():
             action=read(replacement)
             other=action.get('new_job','')
-            require(action.get('operator_confirmed') is True and action.get('old')==_retake_record(job,pid)
+            require(action.get('operator_confirmed') is True and action.get('old')==(submitted_key(job,pid) if action.get('repair_completed') else _retake_record(job,pid))
                     and re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}-[0-9a-f]{12}',other) and other!=job.name
                     and not (jobs/other).is_symlink() and (jobs/other/'job.json').is_file()
                     and read(jobs/other/'job.json').get('product_id')==pid,
@@ -960,7 +976,7 @@ class NativeOps:
             progress(detail=detail or '等待本步骤报告',elapsed=elapsed)
         return run_request(self.root,request,log_dir=self.folder,progress=report,require_zero=True)
 
-    def verify_old_images(self,pid,old):
+    def verify_old_images(self,pid,old,*,original_only=False):
         # User policy: current photos must equal twice this product's original
         # count. This is not a content comparison or server-save proof.
         from erp_submit import NativeAdapter
@@ -968,9 +984,10 @@ class NativeOps:
         require(confirmed_image(old,pid),'原图片任务与当前商品不一致。')
         ctx={'root':self.root,'product_id':pid,'count':old['count']}
         adapter=NativeAdapter(ctx,{'target_hwnd':e.h,'target_pid':e.pid})
-        a=adapter.sample_count();time.sleep(.35);b=adapter.sample_count()
+        sample=lambda:adapter.sample_count(original_only=True) if original_only else adapter.sample_count()
+        a=sample();time.sleep(.45);b=sample()
         require(a==b and b.get('state')=='count_candidate' and b.get('product_id')==pid
-                and b.get('image_count')==2*old['count'],'当前商品图片数量未稳定为原图的两倍。')
+                and b.get('image_count')==(1 if original_only else 2)*old['count'],'当前数量不符合原图数，未重发。' if original_only else '图片数量与旧完成记录不符。如仅剩原图，请使用“跳过 / 解除保护 / 重扫”中的“单件重新取图”。')
 
     def reuse_checkpoint_image(self,pid,row,progress):
         """An already submitted image step must never fall through to fresh."""
@@ -1036,6 +1053,11 @@ class NativeOps:
         if recover_job:
             require(retake is None and old and old.get('job_id')==recover_job,
                     '没有可安全续接的旧批次。保留原记录，未新建任务。')
+        repair=retake if retake and retake.get('repair_completed') else None
+        if repair:
+            require(old and confirmed_image(old,pid,repair['job_id'],repair['count']) and manual_candidate(self.root,pid)==repair,'原提交任务改变，未重做。')
+            self.verify_old_images(pid,old,original_only=True)
+            old=None;retake=None
         if retake is not None:
             from image_dom import read_turn
             prior=load_job(self.root)
@@ -1081,6 +1103,13 @@ class NativeOps:
             require(r.get('status')=='local_workflow_complete' and r.get('product_id')==pid,'图片流程核对未通过：'+str(r.get('error','')))
         c=load_job(self.root);jid=c['job'].name;n=c['count'];uid=uuid.uuid4().hex
         require(c['product_id']==pid and c['platform']=='豆包' and c.get('fixed_chat_id') and 1<=n<=20,'本批图片数量超出1–20、固定图片对话未绑定或商品不符。')
+        if repair:
+            self.verify_product(pid)
+            prior_job=c['job'].parent/repair['job_id']
+            dest=_replaced_path(self.root,pid,prior_job)
+            require(n==repair['count'] and jid!=prior_job.name and submitted_key(prior_job,pid)==repair and not dest.exists() and not any((c['job']/k).exists() for k in IMAGE_ATTEMPTS),'归档数量或旧记录变化，未重发。')
+            write_json(dest,dict(operator_confirmed=True,repair_completed=True,old=repair,new_job=jid,at=now()))
+            require(image_history(self.root,pid) is None,'其他图片任务待复核。')
         if retake is not None:
             self.verify_product(pid)
             require(jid!=prior['job'].name and c['image_turn_token']!=prior['image_turn_token']
@@ -1611,7 +1640,10 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
             else:out['products'].append(row)
             update(current_product_id=pid,job_id=None,image_count=None,copy_run_id=None,input_proof=None,elapsed=0,detail='')
             prior_done=historical_done.get(pid)
-            if prior_done:
+            if prior_done and not (manual_pid and release.get('retake')):
+                if isinstance(ops,NativeOps):
+                    ops.reuse_checkpoint_image(pid,prior_done,progress)
+                    row['live_count_checked']=True
                 # The user elected to process new products only. Keep existing
                 # edits and avoid image generation or copy writes for this ID.
                 row.update(image='reused',copy='preserved',

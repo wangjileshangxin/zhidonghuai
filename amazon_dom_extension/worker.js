@@ -531,7 +531,17 @@ chrome.runtime.onInstalled.addListener(setup);
 chrome.runtime.onStartup.addListener(setup);
 chrome.alarms.onAlarm.addListener(a=>{if(a.name===ALARM)void poll();});
 chrome.runtime.onMessage.addListener((m,sender)=>{if(m?.type==='amazon-poll'&&(canonical(sender.url||sender.tab?.url)||canonicalDoubao(sender.url||sender.tab?.url)))void poll();});
-chrome.action.onClicked.addListener(()=>{if(!busy)nextPoll=0;void poll();});
+chrome.action.onClicked.addListener(async tab=>{
+  // A heartbeat can never request replacement of a local pairing.
+  const url=canonicalDoubao(tab.url);
+  if(url && tab.active && url!=='https://doubao.com/chat/'){
+    try{
+      const result=await post('/progress',{client_id:await clientId(),relink_click:true,image_protocol:1,cid:url.split('/').pop()});
+      if(result.relink)return;
+    }catch{}
+  }
+  if(!busy)nextPoll=0;void poll();
+});
 chrome.tabs.onUpdated.addListener((id,change,tab)=>{
   if(change.status==='complete' && canonical(tab.url) && !busy){nextPoll=0;void poll();}
 });
