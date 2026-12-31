@@ -88,7 +88,7 @@ def export(root,target,source=False):
             if not f.is_file() or f.is_symlink() or hashlib.sha256(f.read_bytes()).hexdigest()!=manifest.get(name):
                 missing.append(name);continue
             payload['source/'+name]=f.read_bytes()
-    summary=dict(version='V1.12.28',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
+    summary=dict(version='V1.12.29',created=datetime.now().isoformat(timespec='seconds'),reports=reports,
                  omitted=missing,source_files=list(payload))
     payload['diagnosis.json']=json.dumps(summary,ensure_ascii=False,indent=2).encode('utf-8')
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as z:

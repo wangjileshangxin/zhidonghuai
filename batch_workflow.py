@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.28'
+VERSION='V1.12.29'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -105,29 +105,53 @@ def confirmed_copy(r,pid):
 IMAGE_ATTEMPTS=('auto_draft.json','batch_paste_attempt.json','generation.json','visual_download.json',
                 'erp_return','erp_submit.json','review_results/.operation.lock')
 
+def _missing_download_marker(report):
+    checks = report.get('rebind_checks') or []
+    return (report.get('stage') == 'visual_download'
+            and report.get('status') == 'stopped_before_click'
+            and report.get('click_intent') is False
+            and report.get('downloaded_count') == 0
+            and report.get('erp_modified') is False
+            and not report.get('gallery_items')
+            and bool(checks) and checks[-1].get('status') == 'marker_not_loaded')
+
+
 def _retake_record(j,pid):
     """A prior job remains protected if any of its records subsequently change."""
     import hashlib
-    require(j.is_dir() and not j.is_symlink() and not any((j/k).exists() for k in IMAGE_ATTEMPTS[3:])
+    require(j.is_dir() and not j.is_symlink() and not any((j/k).exists() for k in IMAGE_ATTEMPTS[4:])
             and not any(j.glob('scheme_b_result*')) and not any((j/'review_results').glob('*')),
             '旧批已有下载、回传、占用或其他结果，不允许重取。')
     g=read(j/'generation.json')
     keys=('product_id','job_id','count','run_id','fixed_chat_id','image_turn_token')
     identity={k:g[k] for k in keys}
-    require(g.get('stage')=='generation_watch' and g.get('status')=='generation_unconfirmed'
-            and g.get('finished_at') and g.get('product_id')==pid and g.get('job_id')==j.name
-            and not g.get('current_turn_verified') and g.get('downloaded_count')==0 and g.get('erp_modified') is False
-            and g.get('conversation_id')==g.get('fixed_chat_id') and g.get('platform')=='豆包'
-            and (g.get('previous_result_only') or g.get('resume_generation'))
-            and any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or [])),
-            '仅支持已复核但找不到原批号的旧任务。请先用“仅处理已选一件”复核。')
+    require(g.get('stage')=='generation_watch' and g.get('finished_at')
+            and g.get('product_id')==pid and g.get('job_id')==j.name
+            and g.get('downloaded_count')==0 and g.get('erp_modified') is False
+            and g.get('conversation_id')==g.get('fixed_chat_id') and g.get('platform')=='豆包',
+            '旧生成记录不匹配。')
+    download = j/'visual_download.json'
+    names = IMAGE_ATTEMPTS[:3]
+    if download.exists():
+        d = read(download)
+        require(g.get('status')=='completion_observed' and g.get('current_turn_verified') is True
+                and _missing_download_marker(d)
+                and all(d.get(k)==identity[k] for k in ('product_id','job_id','count','run_id'))
+                and all(d.get(k)==identity[k] for k in ('fixed_chat_id','image_turn_token')),
+                '下载已有结果、记录不匹配或原批号未核实，未重取。')
+        names = IMAGE_ATTEMPTS[:4]
+    else:
+        require(g.get('status')=='generation_unconfirmed' and not g.get('current_turn_verified')
+                and (g.get('previous_result_only') or g.get('resume_generation'))
+                and any(x.get('status')=='marker_not_loaded' for x in (g.get('checks') or g.get('rebind_checks') or [])),
+                '仅支持已复核但找不到原批号的旧任务。')
     for name in IMAGE_ATTEMPTS[:2]:
         r=read(j/name)
         require(all(r.get(k)==v for k,v in identity.items()) and r.get('send_intent') is True
                 and r.get('send_dispatched') is True and r.get('status')=='send_dispatched_unverified'
                 and not any(r.get(k) for k in ('return_authorized','erp_modified','manual_submission_confirmed')),
                 '旧发送记录有冲突，禁止重取。')
-    return dict(**identity,hashes={k:hashlib.sha256((j/k).read_bytes()).hexdigest() for k in IMAGE_ATTEMPTS[:3]})
+    return dict(**identity,hashes={k:hashlib.sha256((j/k).read_bytes()).hexdigest() for k in names})
 
 def retake_candidate(root,pid):
     from image_stage import load_job
@@ -960,6 +984,25 @@ class NativeOps:
         return {**old,'reused_saved_image':True,'current_image_count_only_verified':True}
 
     def image(self,pid,progress,*,retake=None,recover_job=None):
+        from image_stage import load_job
+        try:
+            return self._image(pid,progress,retake=retake,recover_job=recover_job)
+        except RuntimeError:
+            if retake is not None or recover_job is not None:
+                raise
+            candidate = None
+            try:
+                ctx = load_job(self.root)
+                report = read(ctx['job']/'visual_download.json')
+                if ctx['product_id'] == pid and _missing_download_marker(report):
+                    candidate = retake_candidate(self.root,pid)
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                pass
+            if candidate is None:
+                raise
+            return self._image(pid,progress,retake=candidate)
+
+    def _image(self,pid,progress,*,retake=None,recover_job=None):
         from workflow_integrated import run
         from image_stage import load_job
         from return_handoff import prepare_automatic
@@ -977,7 +1020,7 @@ class NativeOps:
         if retake is not None:
             from image_dom import read_turn
             prior=load_job(self.root)
-            require(old and old.get('resume_sent_generation') and old['job_id']==retake['job_id']
+            require(old and (old.get('resume_sent_generation') or old.get('resume_gallery')) and old['job_id']==retake['job_id']
                     and retake_candidate(self.root,pid)==retake,'重取前旧任务已变化。')
             progress(phase='image_recheck',detail='重取前最后一次复核原图号，有结果则不重发')
             q=read_turn(self.root,prior['fixed_chat_id'],prior['image_turn_token'],prior['count'],background=True,max_wait=12)
@@ -985,6 +1028,7 @@ class NativeOps:
                 require((q.get('cid'),q.get('token'),q.get('index'))==(prior['fixed_chat_id'],prior['image_turn_token'],-1),
                         '原固定页或批号未核实。')
                 self.verify_product(pid)
+                progress(phase='image_archive',detail='旧图片结果仍未找到，重新复制当前商品原图')
                 old=None
             else:
                 require(q.get('status')=='ok','无法排除旧结果，未重新发图。'+str(q.get('status')))
