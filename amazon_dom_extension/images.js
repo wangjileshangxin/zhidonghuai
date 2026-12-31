@@ -13,6 +13,7 @@ async function imageTurn(job){
    return true;
  }
  const evidence={};
+ const full=new Map();
  const mapped=new Map();
  async function lookup(src){
  return new Promise(resolve=>{
@@ -40,7 +41,7 @@ async function imageTurn(job){
  let reason='no_images';
  function fail(s){reason=s;return null}
  function find(){
-  pending=null;diag={};layered=new Set();
+  pending=null;diag={};layered=new Set();full.clear();
   if(!same())return fail('chat_not_visible');
   const marks=[...document.querySelectorAll('p,span,div,li,code,strong')].filter(e=>e.children.length<16&&e.textContent.length<180&&clean(e.textContent).includes(job.token)&&!e.closest(excluded)&&e.getClientRects().length&&(clean(e.textContent)===marker||(!e.querySelector('img')&&clean(e.innerText||'').endsWith(marker)&&!e.innerText.includes('本批图号'))));
   const leaves=marks.filter(e=>!marks.some(m=>m!==e&&e.contains(m)));
@@ -128,11 +129,17 @@ async function imageTurn(job){
       return fail('images_loading');
     }
     const sources=new Set(options.map(src));
-    const e=options[0];
+    let e=options[0];
     if(sources.size>1){
-      // Use this card only as a position for the site's own original-file action.
-      // Never fetch an arbitrary URL from a stack of overlapping layers.
-      layered.add(e);
+      // One rendered card may contain a data placeholder, a preview and a full asset.
+      const unique=[...new Map(options.map(x=>[src(x),x])).values()];
+      const high=unique.filter(x=>/^https:/.test(src(x))&&Math.max(x.naturalWidth,x.naturalHeight)>=1000);
+      const h=high[0];
+      if(high.length===1 && unique.every(x=>x===h||(
+         Math.max(x.naturalWidth,x.naturalHeight)<=512 &&
+         Math.abs(x.naturalWidth*h.naturalHeight/(x.naturalHeight*h.naturalWidth)-1)<0.02))){
+        e=h;full.set(e,src(h));
+      }else layered.add(e);
     }
     if([...sources].some(u=>seen.has(u)))return fail('duplicate_source');
     for(const u of sources)seen.add(u);
@@ -174,7 +181,9 @@ async function imageTurn(job){
  const rect=el.getBoundingClientRect(),src=el.currentSrc||el.src;
  const result={status:'ok',count:imgs.length,rect:[rect.left,rect.top,rect.right,rect.bottom],vw:innerWidth,vh:innerHeight,dpr:devicePixelRatio};
  if(layered.has(el))return {...result,reason:'ambiguous_layers',card_only:true};
- const raw=await lookup(src);
+ const selected=full.get(el);
+ const raw=selected||await lookup(src);
+ if(selected)evidence.method='unique_full_layer';
  if(!raw||!/^https:\/\/([a-z0-9-]+\.)*(doubao\.com|byteimg\.com|bytedance\.com|volces\.com|ibytedtos\.com|bytedance\.net|doubao\.cn|bytecdn\.cn)\//i.test(raw))return {...result,reason:'original_missing'};
  if(raw){
   try{
@@ -182,15 +191,21 @@ async function imageTurn(job){
    evidence.http_status=resp.status;evidence.resource_type=/^image\/(png|jpeg|webp)/i.exec(resp.headers.get("content-type")||"")?.[1]||"other";
    if(resp.ok&&/^image\/(jpeg|png|webp)\b/i.test(resp.headers.get('content-type')||'')){
     const blob=await resp.blob();evidence.resource_bytes=blob.size;
-    if(blob.size<12582912){
+    if(selected){
+      const bitmap=await createImageBitmap(blob);
+      const valid=bitmap.width===el.naturalWidth&&bitmap.height===el.naturalHeight;
+      bitmap.close();
+      if(!valid)return {...result,reason:'dimension_mismatch'};
+     }
+     if(blob.size<12582912){
      const uri=await new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(f.result);f.onerror=rej;f.readAsDataURL(blob)});
-     if(find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
+     if(find()?.[i]!==el||layered.has(el)||full.get(el)!==selected||(el.currentSrc||el.src)!==src)return {status:'changed'};
      result.bytes=uri.split(',')[1];
     }
    }
   }catch(err){evidence.fetch_error=err.name;result.reason='fetch_failed'}
  }
- if(!same()||find()?.[i]!==el||layered.has(el)||(el.currentSrc||el.src)!==src)return {status:'changed'};
+ if(!same()||find()?.[i]!==el||layered.has(el)||full.get(el)!==selected||(el.currentSrc||el.src)!==src)return {status:'changed'};
  const r=el.getBoundingClientRect();result.rect=[r.left,r.top,r.right,r.bottom];
  if(!result.bytes&&!result.reason)result.reason='resource_unavailable';
  return result;
@@ -200,7 +215,7 @@ async function imageTurn(job){
 async function processImages(client,job){
  if(!/^\d{8,30}$/.test(job.cid)||!/^[a-f0-9]{20}$/.test(job.token)||!Number.isInteger(job.count)||job.count<1||job.count>20)return;
  const tabs=(await chrome.tabs.query(job.background?{}:{active:true})).filter(t=>canonicalDoubao(t.url)===job.url);
- const base={reader:'original-5',layout_reader:'interval-158',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
+ const base={reader:'original-5',layout_reader:'interval-159',extension_version:chrome.runtime.getManifest().version,tab_count:tabs.length,client_id:client,job_id:job.job_id};
  if(tabs.length!==1)return post('/result',{...base,status:'ambiguous'});
  const rows=await chrome.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:imageTurn,args:[job]});
  const data=rows[0]?.result||{status:'error'};
