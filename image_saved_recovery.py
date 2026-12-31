@@ -159,6 +159,7 @@ def stable_total(ctx,ob,*,sleep=time.sleep,attempts=21):
     detail={'photo_panel':'图片区域未定位','outside_panel':'图片未完整显示','plus_unverified':'添加图片占位框未识别','no_slots':'图片槽未加载','loading':'仍在加载','foreground_wait':'智赢不在前台或有弹窗','obstructed':'图片区域被遮挡'}.get(s.get('reason') or state,'图片数量读回不稳定')
     if type(total) is int and trace[-2:]==[item,item] and total!=target:
         detail=f'实读 {total} 张，目标 {target} 张。'
-        if ctx['count']<=total<target:detail+=f'请逐张核对，若确认缺图，只补缺少的 {target-total} 张并保存。'
+        if total==ctx['count']:detail+='若已删除原图并保存精修图，请点“恢复图片任务”确认仅保留精修图。'
+        elif ctx['count']<total<target:detail+=f'请逐张核对，若确认缺图，只补缺少的 {target-total} 张并保存。'
         else:detail+='请核对原图与新增图片。'
     raise RuntimeError(f'商品 {pid} '+detail+' 未重复上传或提交。请显示完整图片区域后继续。')

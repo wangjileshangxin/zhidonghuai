@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.51'
+VERSION='V1.12.52'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -72,6 +72,14 @@ def manual_release(root,expected,skip='',target='',*,retake=None):
 
 def confirmed_image(r,pid,job=None,count=None):
     n=r.get('count')
+    if r.get('status')=='operator_refined_only':
+        return (r.get('stage')=='erp_submit' and product_id(pid) and r.get('product_id')==pid
+                and bool(r.get('job_id')) and job in (None,r['job_id']) and type(n) is int and 1<=n<=20
+                and count in (None,n) and r.get('observed_image_count')==n and r.get('observed_added_count')==n
+                and r.get('operator_confirmed') is True and r.get('operator_removed_originals') is True
+                and r.get('submit_intent') is True and r.get('save_clicked') is True
+                and r.get('marketplace_publish_clicked') is False and r.get('backend_receipt_verified') is False
+                and r.get('image_content_verified') is False and r.get('count_only_policy')=='refined_only')
     if r.get('stage')=='manual_image_check':
         return (r.get('status')=='manual_count_checked' and r.get('product_id')==pid
                 and product_id(pid) and bool(r.get('job_id')) and (job is None or job==r['job_id'])
@@ -1035,6 +1043,10 @@ class NativeOps:
         # User policy: current photos must equal twice this product's original
         # count. This is not a content comparison or server-save proof.
         require(confirmed_image(old,pid),'原图片任务与当前商品不一致。')
+        if old.get('status')=='operator_refined_only':
+            require(not original_only,'已确认仅保留精修图，禁止当成原图重取。')
+            require(self.photo_total(pid,old['count'])==old['count'],'仅保留精修图的商品数量发生变化，未重新上传。')
+            return
         self.verify_photo_total(pid,old['count'],original_only=original_only)
 
     def photo_total(self,pid,n):

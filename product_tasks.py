@@ -125,7 +125,10 @@ def copy_after(root,uid,pid,jid,ops=None):
         require(c['product_id']==pid and j.name==jid,'当前图片任务已切换，未处理文案。')
         receipts=[read(j/k) for k in ('manual_image_check.json','erp_submit.json') if (j/k).is_file() and not (j/k).is_symlink()]
         require(len(receipts)==1 and confirmed_image(receipts[0],pid,jid,n),'未核实本商品图片数量。')
-        ops.verify_product(pid);ops.verify_photo_total(pid,n)
+        ops.verify_product(pid)
+        if receipts[0].get('status')=='operator_refined_only':
+            require(ops.photo_total(pid,n)==n,'已确认的精修图数量发生变化。')
+        else:ops.verify_photo_total(pid,n)
         check_batch_abort()
         row.update(image='reused',live_count_checked=True,image_job_id=jid,image_count=n,image_verification='count_only',image_server_save_verified=False)
         publish(phase='copy',detail='图片数量已核对，只继续本商品文案')
@@ -137,3 +140,36 @@ def copy_after(root,uid,pid,jid,ops=None):
         row.update(status='stopped')
         publish(status='stopped',error=str(exc),finished_at=now())
     return out
+
+
+def confirm_refined_only(ctx,old,ops,ask):
+    from image_stage import JobLock
+    from erp_submit import latest,publish
+    from draft_flow import identity
+    from workflow_integrated import now
+    from batch_workflow import confirmed_image
+    j=ctx['job'];pid=ctx['product_id'];n=ctx['count']
+    with JobLock(ctx):
+        def check():
+            require(load_job(ctx['root'])['job']==j and latest(ctx)==old and not (j/'manual_image_check.json').exists(),'任务变化，未确认。')
+            identity(ctx,old)
+            require(old.get('stage')=='erp_submit' and old.get('status') in ('submit_outcome_unverified','submit_dispatched_unverified','submission_count_accepted','submission_ui_completed')
+                    and old.get('save_clicked') is True and old.get('submit_intent') is True and old.get('marketplace_publish_clicked') is False,'未找到同批提交点击记录。')
+            for name,status,key in [('visual_download.json','download_file_observed','downloaded_count'),('erp_return/return.json','addition_count_observed','observed_added_count')]:
+                r=read(j/name);identity(ctx,r)
+                require(r.get('status')==status and r.get(key)==n and (key=='downloaded_count' or r.get('upload_dispatched') is True),'缺少同批完整下载和新增记录。')
+            ops.verify_product(pid)
+            require(ops.photo_total(pid,n)==n,'当前数量变化，未确认。')
+        check()
+        if not ask():return None
+        check()
+        backup=ctx['root']/'data'/'image_action_history'/pid/j.name/'before_refined_only.json'
+        if not backup.exists():write_json(backup,old)
+        require(read(backup)==old,'原提交记录备份不一致。')
+        result=dict(old,status='operator_refined_only',phase='complete',count_only_policy='refined_only',
+                    operator_confirmed=True,operator_removed_originals=True,observed_image_count=n,observed_added_count=n,
+                    count_only_accepted=False,backend_receipt_verified=False,image_content_verified=False,
+                    ui_completion_observed=False,error='',finished_at=now())
+        result.pop('observed_saved_image_count',None)
+        require(confirmed_image(result,pid,j.name,n),'确认记录校验失败。')
+        return publish(ctx,result)
