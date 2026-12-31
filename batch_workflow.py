@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.44'
+VERSION='V1.12.45'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -72,6 +72,13 @@ def manual_release(root,expected,skip='',target='',*,retake=None):
 
 def confirmed_image(r,pid,job=None,count=None):
     n=r.get('count')
+    if r.get('stage')=='manual_image_check':
+        return (r.get('status')=='manual_count_checked' and r.get('product_id')==pid
+                and product_id(pid) and bool(r.get('job_id')) and (job is None or job==r['job_id'])
+                and type(n) is int and 1<=n<=20 and (count is None or n==count)
+                and r.get('operator_confirmed') is True and r.get('observed_image_count')==2*n
+                and r.get('samples')==2 and r.get('save_clicked') is False
+                and r.get('backend_receipt_verified') is False and r.get('image_content_verified') is False)
     return (r.get('stage')=='erp_submit' and r.get('product_id')==pid and bool(r.get('job_id'))
             and (job is None or r.get('job_id')==job) and type(n) is int and 1<=n<=20
             and (count is None or n==count) and r.get('submit_intent') is True and r.get('save_clicked') is True
@@ -309,6 +316,12 @@ def image_history(root,pid,*,allow_current_unsent=False,allow_current_sent=False
                     and read(jobs/other/'job.json').get('product_id')==pid,
                     '已重取的旧记录发生变化，未重新发送。')
             continue
+        receipt=job/'manual_image_check.json'
+        if receipt.exists():
+            require(not receipt.is_symlink() and not (job/'erp_submit.json').exists(),'人工核对和提交记录冲突。')
+            r=read(receipt)
+            require(confirmed_image(r,pid,job.name),'人工核对记录与商品不符。')
+            done.append(r);continue
         p=job/'erp_submit.json'
         if p.exists():
             r=read(p)
@@ -437,6 +450,8 @@ def protect_other_active_draft(root,pid):
     base=Path(read_config(data/'config.json')['output']).expanduser().resolve()
     job=Path(r.get('job_folder') or '').resolve()
     require(job.parent==base/old/'image_jobs','旧图片任务路径异常，未覆盖任务。')
+    receipt=job/'manual_image_check.json'
+    if receipt.is_file() and not receipt.is_symlink() and not (job/'erp_submit.json').exists() and confirmed_image(read(receipt),old,job.name,r.get('count')):return
     if (job/'erp_submit.json').exists() and confirmed_image(read(job/'erp_submit.json'),old,job.name):return
     # If archive setup was aborted before any attempted draft, no browser
     # action is owed. A persisted attempt or a matching global send report
@@ -1005,9 +1020,13 @@ class NativeOps:
     def verify_old_images(self,pid,old,*,original_only=False):
         # User policy: current photos must equal twice this product's original
         # count. This is not a content comparison or server-save proof.
+        require(confirmed_image(old,pid),'原图片任务与当前商品不一致。')
+        self.verify_photo_total(pid,old['count'],original_only=original_only)
+
+    def verify_photo_total(self,pid,n,*,original_only=False):
         from erp_submit import NativeAdapter
         e=self.erp(pid);e.ensure_visible('epic','ZYing.UI.EPic')
-        require(confirmed_image(old,pid),'原图片任务与当前商品不一致。')
+        old={'count':n}
         ctx={'root':self.root,'product_id':pid,'count':old['count']}
         adapter=NativeAdapter(ctx,{'target_hwnd':e.h,'target_pid':e.pid})
         sample=lambda:adapter.sample_count(original_only=True) if original_only else adapter.sample_count()
@@ -1832,11 +1851,34 @@ def run_batch(root,uid,limit,*,pause_images=False,ops=None,stop=None,emit=lambda
         if isinstance(ops,NativeOps):ops=None
     return result
 
+def manual_image_check(root,report,ctx,ops):
+    from image_stage import JobLock,load_job
+    from erp_return import checked_paths
+    j=ctx['job'];pid=ctx['product_id'];n=ctx['count']
+    receipt=j/'manual_image_check.json'
+    with JobLock(ctx):
+        download=read(j/'visual_download.json')
+        ret=read(j/'erp_return'/'return.json')
+        require(all(x.get('job_id')==j.name and x.get('product_id')==pid and x.get('count')==n for x in (download,ret))
+                and download.get('status')=='download_file_observed' and download.get('downloaded_count')==n
+                and ret.get('status') in ('stopped_before_dispatch','dispatch_intent','dispatched_unverified','addition_count_observed','existing_additions_observed')
+                and not (j/'erp_submit.json').exists(),'没有匹配的已下载回填任务，或已有提交记录。未改动。')
+        checked_paths(ctx,ret)
+        ops.verify_photo_total(pid,n)
+        ops.verify_product(pid)
+        require(read(root/'data'/REPORT)==report and load_job(root)['job']==j and read(j/'erp_return'/'return.json')==ret
+                and not (j/'erp_submit.json').exists() and not receipt.is_symlink(),'核对期间商品或断点发生变化。')
+        if not receipt.exists():
+            write_json(receipt,dict(stage='manual_image_check',status='manual_count_checked',operator_confirmed=True,
+                product_id=pid,job_id=j.name,count=n,observed_image_count=2*n,samples=2,save_clicked=False,
+                backend_receipt_verified=False,image_content_verified=False,finished_at=now()))
+        require(confirmed_image(read(receipt),pid,j.name,n),'人工核对记录异常，请检查归档。')
+
 def handle_blocker(root,uid,action,parent,limit,ops=None):
     """Called with the batch lock. Keep the parent navigation checkpoint intact."""
     root=Path(root);data=root/'data'
     require(re.fullmatch('[a-f0-9]{32}',uid) and re.fullmatch('[a-f0-9]{32}',parent)
-            and action in ('park','recover','unsent'),'操作参数无效。')
+            and action in ('park','recover','unsent','manual_saved'),'操作参数无效。')
     folder=data/'image_action_history'/uid;folder.mkdir(parents=True)
     result=dict(stage='image_blocker',run_id=uid,parent=parent,action=action,status='running',started_at=now())
     def progress(**values):
@@ -1849,13 +1891,16 @@ def handle_blocker(root,uid,action,parent,limit,ops=None):
         progress(product_id=old,current_product_id=cur,detail='核对旧商品和智赢当前编号')
         ctx=blocking_context(root,report)
         ops=ops or NativeOps(root,folder)
-        ops.preflight()
-        target=old if action=='recover' else cur
+        if action!='manual_saved':ops.preflight()
+        target=old if action in ('recover','manual_saved') else cur
         try:ops.verify_product(target)
         except Exception as exc:
             raise BatchStopped('请先在智赢打开商品 '+target+'，关闭弹窗后再试。未切换任务。'+str(exc)) from exc
         require(ctx==blocking_context(root,report),'旧批次已变化，未操作。')
-        if action in ('park','unsent'):
+        if action=='manual_saved':
+            manual_image_check(root,report,ctx,ops)
+            progress(detail='旧商品 '+old+' 已按人工保存确认核对 '+str(ctx['count']*2)+' 张，未重复上传。请切回 '+cur+' 后点开始 / 继续全流程。')
+        elif action in ('park','unsent'):
             path=park_blocker(root,report,ctx,unsent=action=='unsent')
             progress(backup=str(path),detail='已暂存 '+old+'，即将从 '+cur+' 继续')
         else:
@@ -1869,7 +1914,7 @@ def handle_blocker(root,uid,action,parent,limit,ops=None):
             require(confirmed_image(im,old,job,ctx['count']),'尚未核实旧商品保存结果。')
             progress(detail='旧商品 '+old+' 图片已核实，请在智赢切回 '+cur+' 后点开始 / 继续全流程。')
         progress(status='completed',finished_at=now())
-        if action=='recover':write_json(data/'image_action_history'/(parent+'_resolved.json'),result)
+        if action in ('recover','manual_saved'):write_json(data/'image_action_history'/(parent+'_resolved.json'),result)
     except Exception as exc:
         progress(status='stopped',finished_at=now(),error=str(exc)[:750])
     return result
@@ -1882,14 +1927,14 @@ def main():
         except Exception:pass
     p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);p.add_argument('--detail')
     p.add_argument('--pause-images',action='store_true')
-    p.add_argument('--blocker',choices=('park','recover','unsent'));p.add_argument('--parent');a=p.parse_args()
+    p.add_argument('--blocker',choices=('park','recover','unsent','manual_saved'));p.add_argument('--parent');a=p.parse_args()
     try:
         with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
             if a.blocker:
                 require(not a.detail and a.parent,'不可与单件处理同时运行。')
                 action=handle_blocker(ROOT,a.run_id,a.blocker,a.parent,a.limit)
                 if action['status']!='completed':return 2
-                if a.blocker=='recover':return 0
+                if a.blocker in ('recover','manual_saved'):return 0
             r=_run_batch_once(ROOT,a.run_id,1,manual_pid=a.detail,pause_images=a.pause_images) if a.detail else run_batch(ROOT,a.run_id,a.limit,pause_images=a.pause_images)
         return 0 if r['status'] in ('completed','visible_boundary','operator_stopped') else 2
     except Exception as e:
