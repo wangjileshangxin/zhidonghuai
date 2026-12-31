@@ -56,11 +56,11 @@ def check_result(stage, report, prior=None):
     if stage=='prepare' and prior and report.get('source_folder')!=prior.get('folder'):raise ValueError('修图任务归档目录不一致')
     return report
 
-def run_child(root, script, log_path):
+def run_child(root, script, log_path, expected_pid=None):
     exe=root/'.venv'/'Scripts'/'python.exe'
     if not exe.is_file():raise RuntimeError('未找到 .venv，请先安装依赖')
     with log_path.open('w',encoding='utf-8') as log:
-        p=subprocess.Popen([str(exe),'-X','utf8','-u','-B',str(root/script)],cwd=root,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        p=subprocess.Popen([str(exe),'-X','utf8','-u','-B',str(root/script)]+([expected_pid] if expected_pid else []),cwd=root,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         if script=='task04b86.py':return p.wait() # own watchdog; do not kill supervisor and orphan browser worker
         limit=ARCHIVE_TIMEOUT if script=='task03_start.py' else 90
         try:return p.wait(timeout=limit)
@@ -73,7 +73,7 @@ def run_child(root, script, log_path):
                 write_json(root/'data'/'task03e6_run.json',report)
             return 124
 
-def run(root=ROOT, mode='fresh', emit=lambda r:None, runner=run_child):
+def run(root=ROOT, mode='fresh', emit=lambda r:None, runner=run_child, expected_pid=None):
     root=Path(root); initialize_files(root); data=root/'data'
     if mode not in ('fresh','reuse','browser','prepare'):raise ValueError('运行模式无效')
     uid=datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]; folder=data/'integrated_runs'/uid;folder.mkdir(parents=True)
@@ -103,7 +103,11 @@ def run(root=ROOT, mode='fresh', emit=lambda r:None, runner=run_child):
             if mode=='prepare' and key=='browser':break
             report_path=data/report_name;before=fingerprint(report_path)
             out['phase']=key;out['steps'][key]={'status':'running','started_at':now(),'report':report_name,'log':str(folder/(key+'.log'))};publish()
-            code=runner(root,script,folder/(key+'.log'));after=fingerprint(report_path)
+            args=(root,script,folder/(key+'.log'))
+            if key=='archive' and expected_pid is not None:
+                if not re.fullmatch('[0-9]{9}',expected_pid):raise ValueError('批次商品编号无效')
+                args+=(expected_pid,)
+            code=runner(*args);after=fingerprint(report_path)
             if after is None or before==after:raise RuntimeError(label+' 未生成新的报告，请查看运行日志')
             result=read(report_path);write_json(folder/report_name,result)
             if code!=0:raise RuntimeError(label+f' 停止（退出代码 {code}，状态 {result.get("status")}）'+('：'+str(result.get('error')) if result.get('error') else ''))

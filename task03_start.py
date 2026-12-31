@@ -6,12 +6,15 @@ ROOT=Path(__file__).resolve().parent
 DATA=ROOT/'data'
 NAMES=('task02f2_result.json','task03abc_result.json','task03e_result.json')
 
-def verified(report):
+def verified(report,expected=None):
     pid=report.get('product_id',''); h=report.get('history',[])
     return (report.get('status')=='detail_id_verified' and isinstance(pid,str)
             and re.fullmatch(r'\d{9}',pid) is not None and len(h)>=2
             and all(x.get('state')=='verified' and x.get('tab_ids')==[pid]
-                    and x.get('body_ids')==[pid] and x.get('sale_ids')==[pid] for x in h[-2:]))
+                    and x.get('sale_ids')==[pid] and (expected is None or expected==pid)
+                    and (x.get('body_ids')==[pid] or (
+                         x.get('body_ids')==[] and x.get('identity_source')=='batch_sale_tab'
+                         and expected==pid==x.get('expected_pid') and x.get('all_tab_ids',[]).count(pid)==1)) for x in h[-2:]))
 
 def preserve(data):
     existing=[data/n for n in NAMES if (data/n).is_file()]
@@ -22,7 +25,7 @@ def preserve(data):
     for p in existing: p.unlink()
     return dest
 
-def pipeline(data, close, detail_run, copy_run, archive_run, log, publish=lambda:None):
+def pipeline(data, close, detail_run, copy_run, archive_run, log, publish=lambda:None,expected=None):
     log['phase']='preflight'; log['preflight']={}
     log['preflight']['status']=close(report=log['preflight'])
     log['phase']='preserve_reports'; publish()
@@ -30,7 +33,7 @@ def pipeline(data, close, detail_run, copy_run, archive_run, log, publish=lambda
     if history: log['previous_reports']=str(history)
     log['phase']='detail'; publish()
     detail_run(); report=json.loads((data/NAMES[0]).read_text(encoding='utf-8-sig'))
-    if not verified(report):
+    if not verified(report,expected):
         state=(report.get('wait_checks') or [{}])[-1].get('state','unknown')
         reason={'awaiting_labelled_id':'未读到详情正文的产品编号','awaiting_matching_tab':'未读到匹配的商品标签页编号',
                 'awaiting_sale_control':'商品详情控件未就绪','detail_obstructed':'商品编号区域被遮挡',
@@ -64,7 +67,9 @@ def main():
         def close(report):
             try: return close_copy_dialog(report=report)
             finally: save()
-        pipeline(DATA,close,task02f2.run,task03abc.run,task03e.run,log,save)
+        expected=sys.argv[1] if len(sys.argv)>1 else None
+        if expected is not None and not re.fullmatch('[0-9]{9}',expected):raise ValueError('商品编号无效')
+        pipeline(DATA,close,lambda:task02f2.run(expected),task03abc.run,task03e.run,log,save,expected)
         print('原图保存及弹窗清理完成：',log['folder'],flush=True)
     except Exception as e:
         log.update(status='stopped',error=str(e),traceback=traceback.format_exc()); raise

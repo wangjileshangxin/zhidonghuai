@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.58'
+VERSION='V1.12.59'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -1270,7 +1270,7 @@ class NativeOps:
                 text={'archive':'在智赢复制全部原图并核对文件','prepare':'核对原图文件和本批修图提示词',
                       'browser':'检查固定修图对话及空白输入框','done':'本地准备完成'}.get(s.get('phase'),'正在准备商品原图')
                 progress(detail=(('本地已备齐 %s 张 · '%n) if n else '')+text)
-            r=run(root=self.root,mode='fresh',emit=archive_progress)
+            r=run(root=self.root,mode='fresh',emit=archive_progress,expected_pid=pid)
             if r.get('status')!='local_workflow_complete' or r.get('product_id')!=pid:
                 raise PreparationStopped('商品 '+pid+' 准备停止，未进入发送。'+str(r.get('error') or '归档商品不匹配'))
         c=load_job(self.root);jid=c['job'].name;n=c['count'];uid=uuid.uuid4().hex

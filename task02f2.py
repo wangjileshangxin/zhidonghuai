@@ -66,7 +66,28 @@ def retry_header(tab,body,tabs,rows,sales,ocr,expected=None):
         if current_detail_state(other,rows,sales,expected)[0]=='verified':tabs=other
     return tabs,rows
 
-def run():
+def read_identity(tab,body,ocr,sales,expected):
+    tabs,rows=ocr(tab),ocr(body)
+    initial=rows
+    tabs,rows=retry_header(tab,body,tabs,rows,sales,ocr,expected)
+    state,pid=current_detail_state(tabs,rows,sales,expected)
+    source='label'
+    # A batch can supply an independent ID. An open tab alone never selects a product.
+    if state=='awaiting_labelled_id' and expected and sales==[expected]:
+        seen={n for r in initial+rows for n in re.findall(r'(?<![0-9])[0-9]{9}(?![0-9])',textnorm(r.get('text','')))}
+        if seen-{expected}:state='id_mismatch'
+        else:
+            ids=tab_ids(tabs)
+            if expected not in ids:
+                from PIL import ImageOps
+                other=ocr(ImageOps.expand(tab.resize((tab.width*2,tab.height*2)),border=12,fill='white'))
+                if expected in tab_ids(other):tabs=other
+            hits=tab_ids(tabs).count(expected)
+            if hits==1:state,pid,source='verified',expected,'batch_sale_tab'
+            else:state='tab_ambiguous' if hits else 'awaiting_matching_tab'
+    return tabs,rows,state,pid,source
+
+def run(expected=None):
     if os.name!='nt': raise RuntimeError('仅支持 Windows')
     import ctypes
     try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -199,15 +220,13 @@ def run():
             img.save(DATA/'task02f2_header.png')
             tab=img.crop((0,0,img.width,offset)); body=img.crop((0,offset,img.width,img.height))
             tab.save(DATA/'task02f2_tab.png'); body.save(DATA/'task02f2_body.png')
-            tabs=recognize(tab); rows=recognize(body)
             detail_nodes=[n for n in nodes if win32gui.IsChild(p['hwnd'],n['hwnd'])]
             sales=[n for n in nodes if n['type']=='ZYing.Detail.Sale' and n['visible'] and n['enabled']]
             if any(not win32gui.IsChild(p['hwnd'],n['hwnd']) for n in sales):raise RuntimeError('商品详情不在当前详情面板内')
             sale_ids=[n['automation_id'] for n in sales]
-            tabs,rows=retry_header(tab,body,tabs,rows,sale_ids,recognize)
-            state,product_id=current_detail_state(tabs,rows,sale_ids)
+            tabs,rows,state,product_id,source=read_identity(tab,body,recognize,sale_ids,expected)
             all_tabs=tab_ids(tabs)
-            report['history'].append({'state':state,'tab_ids':[product_id] if state=='verified' else all_tabs,'all_tab_ids':all_tabs,'body_ids':body_ids(rows),'sale_ids':sale_ids})
+            report['history'].append({'state':state,'tab_ids':[product_id] if state=='verified' else all_tabs,'identity_source':source,'expected_pid':expected,'all_tab_ids':all_tabs,'body_ids':body_ids(rows),'sale_ids':sale_ids})
             report.update({'tab_ocr':tabs,'body_ocr':rows,'detail_controls':detail_nodes})
             if state=='id_mismatch': raise RuntimeError('标签页编号与详情编号不一致')
             if state=='verified':
