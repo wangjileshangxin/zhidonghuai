@@ -13,7 +13,7 @@ from product_steps import image_ref,image_request,image_step_ok,copy_request,run
 
 ROOT=Path(__file__).resolve().parent
 REPORT='batch_workflow_result.json'
-VERSION='V1.12.48'
+VERSION='V1.12.49'
 PHASES={'preflight':'检查固定对话和配置','start':'自动定位第一件商品','locate':'核对当前红框商品','image_history':'检查图片历史','image_archive':'原图归档及网页准备','image_send':'上传原图并发送修图要求','image_generate':'等待豆包图片生成','image_download':'逐张下载原图','image_return':'导入精修图片','image_submit':'核对图片保存结果','copy':'采集原文、生成文案和回填提交','verify':'复核本商品完成状态','next':'定位并点击下一商品','complete':'结束'}
 
 PHASES.update(image_recheck='复核旧批次结果',image_confirm='核对本次发送结果',
@@ -1023,6 +1023,14 @@ class NativeOps:
         require(confirmed_image(old,pid),'原图片任务与当前商品不一致。')
         self.verify_photo_total(pid,old['count'],original_only=original_only)
 
+    def photo_total(self,pid,n):
+        from erp_submit import NativeAdapter
+        e=self.erp(pid);e.ensure_visible('epic','ZYing.UI.EPic')
+        adapter=NativeAdapter(dict(root=self.root,product_id=pid,count=n),dict(target_hwnd=e.h,target_pid=e.pid))
+        a=adapter.sample_count(allow_partial=True);time.sleep(.45);b=adapter.sample_count(allow_partial=True)
+        require(a==b and b.get('state')=='count_candidate' and b.get('product_id')==pid and n<=b['image_count']<=2*n,'图片数量不稳定或与原图记录冲突，请关闭弹窗并等待图片加载后再恢复。')
+        return b['image_count']
+
     def verify_photo_total(self,pid,n,*,original_only=False):
         from erp_submit import NativeAdapter
         e=self.erp(pid);e.ensure_visible('epic','ZYing.UI.EPic')
@@ -1520,7 +1528,10 @@ def _run_batch_once(root,uid,limit,*,ops=None,stop=None,emit=lambda r:None,_resc
         out['copy_review_ids']=[x['product_id'] for x in out['products'] if x.get('copy')=='pending_review']
         if out['status']=='completed' and out['skipped_count']:
             out['detail']='本轮结束，完成 %d 件，跳过 %d 件，详见批次报告。'%(out['completed_count'],out['skipped_count'])
-        write_json(folder/'report.json',out);write_json(root/'data'/REPORT,out);emit(dict(out))
+        write_json(folder/'report.json',out);write_json(root/'data'/REPORT,out)
+        from product_tasks import remember
+        remember(Path(root),out)
+        emit(dict(out))
     def progress(**values):
         if values.get('input_proof') and out['products']:
             out['products'][-1]['input_proof']=values['input_proof']
@@ -1859,17 +1870,22 @@ def detached_return(root):
     from deferred_images import same_preparation
     import hashlib
     data=root/'data';ptr=data/'task04a_result.json'
-    d=read(data/'visual_download_result.json')
+    if ptr.is_file():
+        from image_stage import load_job
+        d=read(load_job(root)['job']/'visual_download.json')
+    else:d=read(data/'visual_download_result.json')
     pid=d.get('product_id');jid=d.get('job_id');count=d.get('count')
     require(product_id(pid) and type(count) is int and 1<=count<=20 and
             re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{8}-[a-f0-9]{12}',str(jid)) and
             d.get('status')=='download_file_observed' and d.get('downloaded_count')==count,'没有完整下载记录，未新建或重发。')
     require(not ptr.is_symlink() and not (data/'pending_image_switch.json').exists() and
-            not (data/'deferred_images'/(pid+'.json')).exists(),'存在待切换任务，未覆盖。')
+            (ptr.is_file() or not (data/'deferred_images'/(pid+'.json')).exists()),'存在待切换任务，未覆盖。')
     orig=read(data/'task03e6_run.json')
     require(orig.get('product_id')==pid,'原图归档属于另一商品，请导出详细诊断包。')
     slots=list((data/'skipped_products'/pid).glob('task04a_*.json'))
-    require(len(slots)<=1 and not (slots and ptr.exists()),'存在多份活动或暂存记录，请先核对。')
+    if slots and ptr.exists() and len(slots)==1:
+        require(same_preparation(read(slots[0]),read(ptr)) and read(slots[0].parent/'reason.json').get('job_id')==jid,'暂存任务不符。')
+    require(len(slots)<=1,'存在多份活动或暂存记录，请先核对。')
     options=[ptr] if ptr.exists() else slots or list((data/'integrated_runs').glob('*/task04a_result.json'))
     found=[]
     for path in options:
@@ -1886,7 +1902,7 @@ def detached_return(root):
         why=read(slots[0].parent/'reason.json')
         require(why.get('job_id')==jid and why.get('product_id')==pid,'暂存任务不符。')
     ret=read(j/'erp_return'/'return.json')
-    require(ret.get('status')=='stopped_before_dispatch' and ret.get('upload_dispatched') is False
+    require(ret.get('status') in ('prepared','stopped_before_dispatch') and ret.get('upload_dispatched') is False
             and ret.get('erp_modified') is False and ret.get('save_clicked') is False,'上传或保存状态不明，不能重复操作。')
     paths=checked_paths(ctx,ret)
     require([hashlib.sha256(p.read_bytes()).digest() for p in paths]==
@@ -1898,7 +1914,7 @@ def restore_return(root,snapshot,ops,manual):
     from erp_return import publish
     ctx,a,ret,slots=snapshot
     data=root/'data';j=ctx['job'];pid=ctx['product_id'];ptr=data/'task04a_result.json'
-    report=read(data/REPORT)
+    report=read(data/REPORT) if (data/REPORT).exists() else None
     ops.verify_product(pid)
     require(detached_return(root)==snapshot,'图片任务已变化，请重新核对。')
     if manual:
@@ -1908,7 +1924,7 @@ def restore_return(root,snapshot,ops,manual):
             require(not ret.get('filename_verified') and not ret.get('retry_after_check'),'已尝试恢复或已填写文件，请手动核对保存，避免重复上传。')
             ops.verify_photo_total(pid,ctx['count'],original_only=True)
             ops.verify_product(pid)
-            require(read(data/REPORT)==report and detached_return(root)==snapshot,'核对期间任务发生变化。')
+            require((read(data/REPORT) if (data/REPORT).exists() else None)==report and detached_return(root)==snapshot,'核对期间任务发生变化。')
             backup=data/'image_action_history'/uuid.uuid4().hex
             backup.mkdir(parents=True)
             write_json(backup/'before.json',dict(prepare=a,previous_return=ret,checkpoint=report))
@@ -1931,12 +1947,12 @@ def manual_image_check(root,report,ctx,ops,*,detached=False):
         ret=read(j/'erp_return'/'return.json')
         require(all(x.get('job_id')==j.name and x.get('product_id')==pid and x.get('count')==n for x in (download,ret))
                 and download.get('status')=='download_file_observed' and download.get('downloaded_count')==n
-                and ret.get('status') in ('stopped_before_dispatch','dispatch_intent','dispatched_unverified','addition_count_observed','existing_additions_observed')
+                and ret.get('status') in ('prepared','stopped_before_dispatch','dispatch_intent','dispatched_unverified','addition_count_observed','existing_additions_observed')
                 and not (j/'erp_submit.json').exists(),'没有匹配的已下载回填任务，或已有提交记录。未改动。')
         checked_paths(ctx,ret)
         ops.verify_photo_total(pid,n)
         ops.verify_product(pid)
-        require(read(root/'data'/REPORT)==report and (detached_return(root)[0]==ctx if detached else load_job(root)['job']==j) and read(j/'erp_return'/'return.json')==ret
+        require((read(root/'data'/REPORT) if (root/'data'/REPORT).exists() else None)==report and (detached_return(root)[0]==ctx if detached else load_job(root)['job']==j) and read(j/'erp_return'/'return.json')==ret
                 and not (j/'erp_submit.json').exists() and not receipt.is_symlink(),'核对期间商品或断点发生变化。')
         if not receipt.exists():
             write_json(receipt,dict(stage='manual_image_check',status='manual_count_checked',operator_confirmed=True,
@@ -1996,10 +2012,15 @@ def main():
         try:ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:pass
     p=argparse.ArgumentParser();p.add_argument('--run-id',required=True);p.add_argument('--limit',required=True,type=int);p.add_argument('--detail')
+    p.add_argument('--copy-after',nargs=2)
     p.add_argument('--pause-images',action='store_true')
     p.add_argument('--blocker',choices=('park','recover','unsent','manual_saved'));p.add_argument('--parent');a=p.parse_args()
     try:
         with InstanceLock(ROOT/'data'/'workbench_batch.lock'):
+            if a.copy_after:
+                from product_tasks import copy_after
+                require(not a.blocker and not a.detail and a.limit==1,'文案续接仅限当前单件')
+                return 0 if copy_after(ROOT,a.run_id,*a.copy_after)['status']=='completed' else 2
             if a.blocker:
                 require(not a.detail and a.parent,'不可与单件处理同时运行。')
                 action=handle_blocker(ROOT,a.run_id,a.blocker,a.parent,a.limit)

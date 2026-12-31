@@ -277,7 +277,7 @@ class NativeAdapter:
         self.guard()
         return {'state':'ready','rows':rows,'thumbs':thumbs,'button':b,'target':{'hwnd':self.hwnd,'pid':self.process,'sale_hwnd':sale['hwnd'],'epic_hwnd':epic['hwnd']}}
     def ready(self):return self.sample(True)
-    def sample_count(self,*,original_only=False):
+    def sample_count(self,*,original_only=False,allow_partial=False):
         """Count native photo controls on the verified product; ignore image contents."""
         self.guard(allow_disabled=True);g=self.g
         if self.is_hung(self.hwnd) or not g.IsWindowEnabled(self.hwnd):return {'state':'loading'}
@@ -291,7 +291,9 @@ class NativeAdapter:
         if len(pics)!=1:return {'state':'unknown'}
         epic=pics[0];photos=[n for n in related if n['type']=='ZYing.UI.EImage' and n['enabled'] and g.GetParent(n['hwnd'])==epic['hwnd']]
         photos.sort(key=lambda n:(n['rect'][1],n['rect'][0]))
-        if len(photos)!=(1 if original_only else 2)*self.ctx['count']+1:return {'state':'count_pending'}
+        if allow_partial:
+            if not self.ctx['count']<=len(photos)-1<=2*self.ctx['count']:return {'state':'count_pending'}
+        elif len(photos)!=(1 if original_only else 2)*self.ctx['count']+1:return {'state':'count_pending'}
         if not all(contained(n['rect'],epic['rect']) for n in photos):return {'state':'unknown'}
         # Exclude the add-image control from the photo count. The contents of
         # the preceding image controls are deliberately not compared.

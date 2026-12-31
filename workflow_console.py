@@ -56,7 +56,7 @@ class App:
         scale=min(float(root.tk.call('tk','scaling')),max(1.33,min((sw-30)/940,(sh-80)/700)*1.36))
         if scale<float(root.tk.call('tk','scaling')):root.tk.call('tk','scaling',scale)
         ratio=max(1,scale/1.45)
-        root.title('智赢跨境 · 自动化工作台 V1.12.48')
+        root.title('智赢跨境 · 自动化工作台 V1.12.49')
         root.geometry(f'{min(sw-20,round(1080*ratio))}x{min(sh-72,round(770*ratio))}')
         root.minsize(min(sw-20,round(940*ratio)),min(sh-72,round(700*ratio)))
         root.configure(bg='#edf2f7');root.protocol('WM_DELETE_WINDOW',self.close)
@@ -66,7 +66,7 @@ class App:
         style.configure('Action.TButton',background='white',foreground='#183c57',padding=(10,6))
         top=tk.Frame(root,bg='#16354d',padx=20,pady=10);top.pack(fill='x')
         tk.Label(top,text='智赢跨境  /  自动化工作台',fg='white',bg='#16354d',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
-        tk.Label(top,text='图片与文案连续处理    V1.12.48',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
+        tk.Label(top,text='图片与文案连续处理    V1.12.49',fg='#cbdbe7',bg='#16354d',font=('Microsoft YaHei UI',10)).pack(side='right')
         body=tk.Frame(root,bg='#edf2f7',padx=18,pady=14);body.pack(fill='both',expand=True);body.columnconfigure(1,weight=1);body.rowconfigure(1,weight=1)
         sidebar=ttk.Frame(body,padding=12);sidebar.grid(row=0,column=0,rowspan=2,sticky='nsew',padx=(0,12));ttk.Label(sidebar,text='基础设置',font=('Microsoft YaHei UI',13,'bold')).pack(anchor='w',pady=(0,8))
         self.copy_platform_var=tk.StringVar(value='ChatGPT')
@@ -382,29 +382,70 @@ class App:
             self.alert_line.set('旧商品有手动跳过记录。点“开始 / 继续全流程”核实并暂存，继续 '+cur+'。')
         self.alert.pack(fill='x')
 
+    def offer_copy(self,pid,jid):
+        self.summary.set('商品 '+pid+' 图片数量已通过，保存回执未独立核实。')
+        if messagebox.askyesno('继续当前商品文案',f'商品 {pid} 图片数量已通过。是否继续核对五项文案？全部空白时生成并回填保存，已有完整文案会保留。不重复上传图片，不切换商品。',parent=self.root):
+            self.start_batch(copy_after=(pid,jid))
+
     def recover_images(self):
         if self.busy:return
         if self.blocked_report:self.alert_actions['recover'].invoke()
         else:
             data=ROOT/'data'
             try:
-                pointer=data/'task04a_result.json'
-                ret=read(data/'erp_return_result.json') if (data/'erp_return_result.json').is_file() else {}
-                if pointer.exists() and not (ret.get('status')=='stopped_before_dispatch' and ret.get('add_slot_clicked') and
-                        Path(read(pointer).get('job_folder','')).name==ret.get('job_id')):
-                    self.resume_draft();return
-                if not (data/'visual_download_result.json').is_file():
-                    self.summary.set('没有活动任务或下载记录，请先选中商品并核对原图归档。');return
-                from batch_workflow import detached_return,restore_return,NativeOps
-                snapshot=detached_return(ROOT)
-                ctx=snapshot[0];pid=ctx['product_id'];n=ctx['count']
-                choice=messagebox.askyesnocancel('找回已下载图片 · '+pid,
-                    f'请在智赢打开商品 {pid}，关闭文件弹窗。已核对 {n} 张下载图。\n\n是：当前只有 {n} 张原图，核对后重试一次导入。\n否：已手动添加并提交保存，共 {2*n} 张，只核对数量。\n取消：不操作，打开本批回填目录。',default='cancel',parent=self.root)
-                if choice is None:self.open_dir(ctx['job']/'erp_return');return
+                from batch_workflow import detached_return,restore_return,NativeOps,manual_image_check,REPORT
+                from product_tasks import reconnect
+                from image_stage import require,load_job
+                from return_handoff import prepare_automatic
+                ops=NativeOps(ROOT,data/'image_action_history')
+                pid=ops.erp().product_id
                 with InstanceLock(data/'workbench_batch.lock'):
-                    restore_return(ROOT,snapshot,NativeOps(ROOT,data/'image_action_history'),manual=not choice)
-                if choice:self.return_images()
-                else:self.summary.set('商品 '+pid+' 已按人工保存核对数量，请点开始 / 继续全流程。')
+                    ctx=reconnect(ops,pid)
+                    snapshot=None
+                    if ctx is None:
+                        require(not (data/'task04a_result.json').exists() and (data/'visual_download_result.json').is_file() and read(data/'visual_download_result.json').get('product_id')==pid,'当前商品 '+pid+' 没有可恢复的下载任务，请核对编号。未切换其他商品。')
+                        snapshot=detached_return(ROOT);ctx=snapshot[0]
+                    j=ctx['job'];n=ctx['count']
+                    require(ctx['product_id']==pid,'活动商品已改变')
+                    if (j/'manual_image_check.json').exists() or (j/'erp_submit.json').exists():
+                        from batch_workflow import confirmed_image
+                        records=[read(j/x) for x in ('manual_image_check.json','erp_submit.json') if (j/x).exists()]
+                        require(len(records)==1 and confirmed_image(records[0],pid,j.name,n),'已有提交记录但状态未确认，请核对智赢，未重复上传。')
+                        ops.verify_photo_total(pid,n)
+                        self.root.after_idle(lambda:self.offer_copy(pid,j.name));return
+                    d=read(j/'visual_download.json') if (j/'visual_download.json').exists() else {}
+                    ready=d.get('status')=='download_file_observed' and d.get('downloaded_count')==n
+                    if ready:
+                        from return_handoff import automatic_paths
+                        paths=automatic_paths(ctx,d)
+                        total=ops.photo_total(pid,n)
+                        f=j/'erp_return'/'return.json'
+                        ret=read(f) if f.exists() else None
+                if not ready:
+                    self.resume_draft();return
+                if n<total<2*n:
+                    self.summary.set(f'商品 {pid} 当前 {total} 张，目标 {2*n} 张，还差 {2*n-total} 张。请核对补齐并提交保存，再点恢复图片任务。未重复添加。')
+                    self.open_dir(j/'erp_return' if ret else paths[0].parent);return
+                manual=total==2*n
+                question=(f'当前共 {total} 张。请确认精修图逐张正确，且已在智赢提交保存。仅核对数量，不再上传。' if manual else f'当前共 {n} 张。请确认只有原图且没有正在上传的文件。使用已下载的 {n} 张精修图继续导入？')
+                if not messagebox.askyesno('恢复图片 · '+pid,question,default='no',parent=self.root):return
+                with InstanceLock(data/'workbench_batch.lock'):
+                    ops.verify_product(pid)
+                    require((read(f) if f.exists() else None)==ret and read(j/'visual_download.json')==d,'任务已变化，请重新核对。')
+                    if not snapshot:require(load_job(ROOT)['job']==j,'活动任务变化')
+                    if ret is not None:
+                        require(ret and ret.get('product_id')==pid and ret.get('job_id')==j.name and ret.get('count')==n,'图片回填记录不匹配。')
+                        if not manual:require(ret.get('upload_dispatched') is False and ret.get('save_clicked') is False and ret.get('erp_modified') is False,'已有上传操作，请人工核对，禁止重复添加。')
+                    if ret is None:
+                        ops.verify_photo_total(pid,n,original_only=not manual)
+                        ret=prepare_automatic(ctx,d)
+                    if manual and not snapshot:
+                        manual_image_check(ROOT,read(data/REPORT) if (data/REPORT).exists() else None,ctx,ops)
+                    elif snapshot or ret.get('status')!='prepared':
+                        restore_return(ROOT,snapshot or detached_return(ROOT),ops,manual=manual)
+                    else:ops.verify_photo_total(pid,n,original_only=True)
+                if not manual:self.return_images(automatic=True,download_report=d)
+                else:self.offer_copy(pid,j.name)
             except FileNotFoundError as exc:
                 messagebox.showwarning('恢复资料不完整','缺少 '+Path(exc.filename or '归档记录').name+'，请保留原图和下载文件，导出详细诊断包。未重发。',parent=self.root)
             except Exception as exc:messagebox.showwarning('恢复未完成',str(exc),parent=self.root)
@@ -553,7 +594,7 @@ class App:
         center_dialog(win,self.root)
         skip.focus_set()
 
-    def start_batch(self,manual_pid=None,*,blocker=None):
+    def start_batch(self,manual_pid=None,*,blocker=None,copy_after=None):
         if self.busy:return
         import uuid,time
         try:
@@ -565,13 +606,15 @@ class App:
                     raise ValueError('原批次已变化，请刷新状态后再试。')
                 limit=previous['limit'];self.batch_limit.set(str(limit) if limit else '全部')
                 args=['--blocker',blocker,'--parent',previous['run_id']]
+            elif copy_after:
+                limit=1;args=['--copy-after',*copy_after]
             else:limit=1 if manual_pid else parse_limit(self.batch_limit.get())
             if not read_config()['exe'].strip():raise ValueError('请在基础路径设置中填写智赢 EXE。')
             if not self.allow_unsaved():return
         except Exception as e:messagebox.showwarning('连续处理设置',str(e),parent=self.root);return
         qty='全部商品' if limit==0 else f'最多 {limit} 件商品'
         uid=uuid.uuid4().hex
-        if not blocker and not manual_pid:
+        if not blocker and not manual_pid and not copy_after:
             from image_stage import load_job
             from auto_draft import unsent_attachment
             from core import write_json
@@ -593,7 +636,7 @@ class App:
         for b in self.buttons:b.config(state='disabled')
         self.batch_stop_button.config(text='正在恢复旧任务' if blocker in ('recover','manual_saved') else '完成当前后停止',
                                       command=self.request_batch_stop,state='disabled' if blocker in ('recover','manual_saved') else 'normal')
-        self.summary.set('正在核对旧商品和当前断点' if blocker else '连续处理：正在核对上次进度，'+qty)
+        self.summary.set('正在续接文案 · '+copy_after[0] if copy_after else '正在核对旧商品和当前断点' if blocker else '连续处理：正在核对上次进度，'+qty)
         self.logline('开始全流程连续处理；批次 '+uid)
         if self.pause_images.get():args=list(args)+['--pause-images']
         self.visible_task.begin('连续处理商品')
@@ -1041,13 +1084,15 @@ class App:
                     if r.get('status')=='submission_count_accepted':self.summary.set('图片数量为原图两倍，按设置继续；图片内容及服务器保存未核实。')
                     else:self.summary.set('本商品图片保存界面核验完成，原图保留；未发布到平台。' if r.get('status')=='submission_ui_completed' else '提交未核实：'+str(r.get('error',''))+'。请查看智赢和报告，勿重复点击。')
                     self.root.deiconify()
+                    if r.get('status') in ('submission_count_accepted','submission_ui_completed') and r.get('job_id') and r.get('product_id'):
+                        self.offer_copy(r['product_id'],r['job_id'])
                     continue
                 self.render(r)
                 if typ=='update':self.logline(r.get('updated_at','')+' · '+r.get('phase','')+' · '+r.get('status',''))
                 else:
                     self.busy=False;self.set_prompt_enabled(True)
                     for b in self.buttons:b.config(state='normal')
-                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.48')
+                    self.logline('结束：'+r.get('status','')+' '+r.get('error','')+'\n报告：data/workflow_integrated_result.json');self.root.title('智赢跨境 · '+('本地流程完成' if r.get('status') in ('local_workflow_complete','prepared_only') else '运行停止')+' · V1.12.49')
                     if r.get('mode')=='prepare':self.root.deiconify()
                     elif r.get('status')=='local_workflow_complete' and r.get('mode') in ('fresh','reuse'):
                         self.logline('原图及网页准备完成，进入当前修图流程。')
@@ -1104,7 +1149,7 @@ class App:
             try:
                 r=run_request(ROOT,image_request('image_send',image_ref(c,uid),resume=resume))
             except Exception as e:
-                r={'version':'V1.12.48','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
+                r={'version':'V1.12.49','stage':'auto_draft','run_id':uid,'job_id':c['job'].name,'product_id':c['product_id'],'count':c['count'],'status':'worker_outcome_unverified','error':str(e),'generation_submitted':False}
                 # Keep the worker's on-disk durable report intact; this is a UI notification only.
             self.q.put(('auto_done',r))
         self.root.after(250,lambda:threading.Thread(target=work,daemon=True).start())
@@ -1242,7 +1287,7 @@ class App:
                     from core import write_json
                     from image_stage import now
                     src=download_report or {}
-                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.48','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
+                    write_json(ROOT/'data'/'auto_return_handoff_result.json',{'version':'V1.12.49','status':'automatic_handoff_blocked','error':str(e)[:500],'updated_at':now(),**{k:src.get(k) for k in ('job_id','run_id','product_id','count','conversation_id','downloaded_count')},'new_upload_dispatched':False})
                 except Exception:pass
             else:messagebox.showerror('回传停止',str(e),parent=self.root)
     def start_erp_submit(self,r):
@@ -1255,7 +1300,9 @@ class App:
             if old and old.get('submit_intent') is True:
                 if old.get('status')=='submission_count_accepted':self.summary.set('图片数量已按两倍规则通过；保存状态未核实，不重复提交。')
                 else:self.summary.set('本商品已核验提交完成，不再重复提交。' if old.get('status')=='submission_ui_completed' else '已有确认提交点击意图或记录，结果待核实；禁止重复点击。')
-                self.logline('提交状态：'+old['status']);self.root.deiconify();return
+                self.logline('提交状态：'+old['status']);self.root.deiconify()
+                if old['status'] in ('submission_count_accepted','submission_ui_completed'):self.offer_copy(c['product_id'],c['job'].name)
+                return
             require(r.get('status')=='addition_count_observed','新增精修图未确认。')
             self.busy=True;self.set_prompt_enabled(False)
             for b in self.buttons:b.config(state='disabled')

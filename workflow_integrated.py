@@ -108,6 +108,9 @@ def run(root=ROOT, mode='fresh', emit=lambda r:None, runner=run_child):
             result=read(report_path);write_json(folder/report_name,result)
             if code!=0:raise RuntimeError(label+f' 停止（退出代码 {code}，状态 {result.get("status")}）'+('：'+str(result.get('error')) if result.get('error') else ''))
             prior=check_result(key,result,prior)
+            if key=='prepare' and runner is run_child:
+                from product_tasks import remember_pair
+                remember_pair(Path(root),result,read(data/'task03e6_run.json'))
             out['steps'][key].update(status='complete',result_status=result['status'],product_id=result['product_id'],count=result['count'],finished_at=now())
             for k in ('folder','job_folder','platform','visual_ready','composer_detected','login_verified','elapsed_seconds'):
                 if k in result:out['steps'][key][k]=result[k]
